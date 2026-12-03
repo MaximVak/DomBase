@@ -1081,10 +1081,11 @@ export default function Home({ account }: { account: DashboardAccount }) {
   const selectedTimeOff = approvableTimeOff.filter(request => selectedTimeOffIds.includes(request.id));
   const timeOffToday = workDate(currentTime, basicInfo.timeZone);
   const nextPtoHistoryMonth = shiftDateByCalendarTab(ptoHistoryMonth, "month", 1);
-  const filteredHistoricalPtoRequests = sortedPtoRequests
+  const historicalPtoRequests = sortedPtoRequests.filter(request => request.status !== "pending");
+  const historicalPtoEmployeeIds = new Set(historicalPtoRequests.map(request => request.employeeId));
+  const filteredHistoricalPtoRequests = historicalPtoRequests
     .filter((request) => (
-      request.status !== "pending"
-      && request.startDate < nextPtoHistoryMonth
+      request.startDate < nextPtoHistoryMonth
       && request.endDate >= ptoHistoryMonth
       && (ptoHistoryStatusFilter === "all" || request.status === ptoHistoryStatusFilter)
       && (mode !== "manager" || ptoHistoryEmployeeId === "all" || request.employeeId === ptoHistoryEmployeeId)
@@ -5618,7 +5619,7 @@ export default function Home({ account }: { account: DashboardAccount }) {
                                 All Employees
                               </button>
                               <div className="pto-history-employee-divider" aria-hidden="true" />
-                              {activeEmployees.map((employee) => (
+                              {state.employees.filter(employee => (employee.active && !employee.terminated) || historicalPtoEmployeeIds.has(employee.id)).map((employee) => (
                                 <button
                                   type="button"
                                   className={ptoHistoryEmployeeId === employee.id ? "selected" : ""}
@@ -5768,7 +5769,7 @@ export default function Home({ account }: { account: DashboardAccount }) {
                     <span role="columnheader">Sick leave left</span>
                   </div>
                   {ptoRows
-                    .filter(({ employee }) => mode === "manager" || employee.id === activeEmployeeId)
+                    .filter(({ employee }) => employee.active && !employee.terminated && (mode === "manager" || employee.id === activeEmployeeId))
                     .map(({ employee, hoursWorked, pto, sick }) => (
                     <div className="pto-row" role="row" key={employee.id}>
                       <div role="cell" className="pto-employee">

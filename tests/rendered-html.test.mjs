@@ -637,6 +637,8 @@ test("manager PTO view supports configurable fixed and rate policies", async () 
   assert.match(page, /onClick=\{\(\) => navigateToView\("time_off"\)\}>View PTO<\/button>/);
   assert.match(page, /useLeaveBalances\(mode === "manager"/);
   assert.match(page, /summary\.verifiedWorkedSeconds \/ 3600/);
+  assert.match(page, /\{ptoRows\s*\.filter\(\(\{ employee \}\) => employee\.active && !employee\.terminated/);
+  assert.match(page, /const viewingRosterEmployeePto = ptoRows\.find/);
   assert.match(page, /<option value="sick">Paid sick leave<\/option>/);
   assert.match(options, /Each completed pay period/);
   assert.match(options, /Add anniversary bonus/);
@@ -779,6 +781,8 @@ test("request history supports month, status, and employee filters", async () =>
   assert.match(page, /request\.status !== "pending"/);
   assert.doesNotMatch(page, /<option value="pending">To Review<\/option>/);
   assert.match(page, /aria-label="Filter request history by employee"/);
+  assert.match(page, /const historicalPtoEmployeeIds = new Set\(historicalPtoRequests\.map\(request => request\.employeeId\)\)/);
+  assert.match(page, /\|\| historicalPtoEmployeeIds\.has\(employee\.id\)/);
   assert.match(page, /className="pto-history-employee-divider"/);
   assert.match(page, /className="pto-history-employee-menu"/);
   assert.match(page, /className="pto-request-card-open"/);
