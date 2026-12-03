@@ -262,7 +262,8 @@ export function createAccessService(db: Database, auth: Auth) {
         .innerJoin(schema.conversations, eq(schema.conversations.id, schema.conversationMembers.conversationId))
         .innerJoin(schema.employees, eq(schema.employees.id, schema.conversationMembers.employeeId))
         .where(and(eq(schema.conversationMembers.conversationId, id), eq(schema.conversationMembers.employeeId, ctx.account.employeeId),
-          isNull(schema.conversationMembers.leftAt), isNull(schema.conversations.archivedAt), eq(schema.employees.active, true), eq(schema.employees.terminated, false))).limit(1);
+          isNull(schema.conversationMembers.leftAt), isNull(schema.conversations.archivedAt), isNull(schema.conversations.creatorAccountId),
+          eq(schema.employees.active, true), eq(schema.employees.terminated, false))).limit(1);
       if (!member) throw new AuthError(404, "Not found.");
       const enabled = await db.select({ enabled: schema.locationSettings.enableTeamMessaging }).from(schema.locationSettings).limit(1);
       if (enabled[0]?.enabled === false) throw new AuthError(403, "Team messaging is disabled.");
@@ -270,7 +271,8 @@ export function createAccessService(db: Database, auth: Auth) {
         .from(schema.messages).where(and(eq(schema.messages.conversationId, id), sql`EXISTS (
           SELECT 1 FROM conversation_members cm JOIN conversations c ON c.id = cm.conversation_id
           JOIN employees e ON e.id = cm.employee_id WHERE cm.conversation_id = ${schema.messages.conversationId}
-          AND cm.employee_id = ${ctx.account.employeeId} AND cm.left_at IS NULL AND c.archived_at IS NULL AND e.active = 1 AND e.terminated = 0
+          AND cm.employee_id = ${ctx.account.employeeId} AND cm.left_at IS NULL AND c.archived_at IS NULL
+          AND c.creator_account_id IS NULL AND e.active = 1 AND e.terminated = 0
         )`)).orderBy(schema.messages.id).limit(500) };
     }
     if (resource === "notifications" && !idString) {

@@ -25,6 +25,7 @@
 }
 .messenger-sidebar, .messenger-detail, .messenger-composer, .messenger-create fieldset {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: .75rem;
 }
 .messenger-sidebar input, .messenger-composer textarea, .messenger-composer select, .messenger-create select, .messenger-create input:not([type="checkbox"]) {

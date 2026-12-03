@@ -9,7 +9,7 @@ type Selected = { id: string; file: File };
 const trailingMention = /(?:^|\s)@([^\s@]*)$/;
 
 export function Composer({ conversation, members, employeeId, onSent }: {
-  conversation: number; members: Person[]; employeeId: number; onSent: () => void;
+  conversation: number; members: Person[]; employeeId: number | null; onSent: () => void;
 }) {
   const [text, setText] = useState("");
   const [mentions, setMentions] = useState<Person[]>([]);

@@ -9,7 +9,7 @@ import type { Database } from "../workforce/context";
 import { employeeNotificationAllowed } from "../workforce/notification-preferences";
 import { WorkspaceTransaction } from "../workforce/transaction";
 import * as v from "../workforce/validation";
-import { conversationAccess, messagingEnabled, uploadToken } from "./context";
+import { conversationAccess, currentMembership, messagingEnabled, uploadToken } from "./context";
 import type { MessengerActor } from "./context";
 import type { MessengerRoster, Person } from "./model";
 import { messengerFilesPerMessage } from "./model";
@@ -20,7 +20,7 @@ const within = (value: SQL, values: readonly (number | string)[]) => sql`${value
 
 export async function roster(db: Database, actor: MessengerActor): Promise<MessengerRoster> {
   const [people, departments] = await Promise.all([
-    db.all<Person>(sql`SELECT e.id,e.name FROM employees e WHERE ${active} AND e.id<>${actor.account.employeeId}
+    db.all<Person>(sql`SELECT e.id,e.name FROM employees e WHERE ${active} AND e.id IS NOT ${actor.account.employeeId}
       AND ${actor.employeeScope(sql`e.id`)} AND ${enabledActor(actor)} ORDER BY e.name,e.id LIMIT 500`),
     db.all<Person>(sql`SELECT d.id,d.name FROM departments d WHERE d.archived=0 AND ${actor.departmentScope(sql`d.id`)}
       AND ${enabledActor(actor)} ORDER BY d.name,d.id LIMIT 100`),
@@ -64,7 +64,7 @@ export async function createConversation(db: Database, actor: MessengerActor, bo
   let scope = enabledActor(actor);
   if (kind === "people") {
     const ids = v.list(body.people, 99).map(person => v.integer(person));
-    if (!ids.length || new Set(ids).size !== ids.length || ids.includes(own)) throw new AuthError(400, "Choose teammates once each.");
+    if (!ids.length || new Set(ids).size !== ids.length || (own !== null && ids.includes(own))) throw new AuthError(400, "Choose teammates once each.");
     members = sql`${within(sql`e.id`, ids)} AND ${actor.employeeScope(sql`e.id`)}`;
     const check = await db.get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM employees e WHERE ${members} AND ${active} AND ${scope}`);
     if (check?.count !== ids.length) throw new AuthError(403, "One or more teammates are outside your access.");
@@ -86,14 +86,18 @@ export async function createConversation(db: Database, actor: MessengerActor, bo
     name ||= "Schedule " + date;
   }
   return commitMessengerWrite(db, actor, scope, body, secret, now, async tx => {
-    const others = await db.all<{ id: number }>(sql`SELECT e.id FROM employees e WHERE e.id<>${own} AND ${active} AND ${members} AND ${scope} ORDER BY e.id LIMIT 100`);
+    const others = await db.all<{ id: number }>(sql`SELECT e.id FROM employees e WHERE e.id IS NOT ${own} AND ${active} AND ${members} AND ${scope} ORDER BY e.id LIMIT 100`);
     if (!others.length || others.length >= 100) throw new AuthError(400, "Choose a group with between 1 and 99 other teammates.");
     const eligible = sql`SELECT e.id FROM employees e WHERE ${active} AND (e.id=${own} OR (${members})) AND ${scope}`;
-    tx.insert(s.conversations, { id, creatorEmployeeId: own, name: name || null, createdAt: tx.stamp, updatedAt: tx.stamp },
-      sql`NOT EXISTS(SELECT 1 FROM conversations WHERE id=${id}) AND (SELECT COUNT(*) FROM (${eligible}))=${others.length + 1}`);
+    const people = others.map(row => row.id);
+    if (own !== null) people.push(own);
+    const creatorAccountId = own === null ? actor.ownerAccountId : null;
+    tx.insert(s.conversations, { id, creatorEmployeeId: own, creatorAccountId, name: name || null, createdAt: tx.stamp, updatedAt: tx.stamp },
+      sql`NOT EXISTS(SELECT 1 FROM conversations WHERE id=${id}) AND (SELECT COUNT(*) FROM (${eligible}))=${people.length}`);
+    if (creatorAccountId !== null) tx.insert(s.conversationMembers, { conversationId: id, accountId: creatorAccountId, joinedAt: tx.stamp });
     tx.write(sql`INSERT INTO conversation_members (conversation_id,employee_id,joined_at)
       SELECT ${id},candidate.id,${tx.stamp} FROM (${eligible}) candidate
-      WHERE ${tx.receipt} AND ${within(sql`candidate.id`, [own, ...others.map(row => row.id)])}`, others.length + 1);
+      WHERE ${tx.receipt} AND ${within(sql`candidate.id`, people)}`, people.length);
     return { id };
   }, async () => ({ id }));
 }
@@ -105,9 +109,10 @@ export async function sendMessage(db: Database, actor: MessengerActor, bucket: D
   const message = v.text(body.body, 4000);
   const mentionIds = v.list(body.mentions ?? [], 20).map(person => v.integer(person));
   const attachmentIds = v.list(body.attachments ?? [], messengerFilesPerMessage).map(uploadToken);
-  if ((!message && !attachmentIds.length) || new Set(mentionIds).size !== mentionIds.length || mentionIds.includes(employeeId)
+  if ((!message && !attachmentIds.length) || new Set(mentionIds).size !== mentionIds.length || (employeeId !== null && mentionIds.includes(employeeId))
     || new Set(attachmentIds).size !== attachmentIds.length) throw new AuthError(400, "Write a message or add an attachment. Select each mention and attachment once.");
-  const guard = conversationAccess(actor, sql`${conversation}`);
+  const member = await currentMembership(db, actor, conversation);
+  const guard = conversationAccess(actor, sql`${conversation}`, member);
   const stored = message || (attachmentIds.length === 1 ? "Shared an attachment." : "Shared attachments.");
   return commitMessengerWrite(db, actor, guard, body, secret, now, async tx => {
     const members = sql`cm.conversation_id=${conversation} AND cm.left_at IS NULL AND ${within(sql`cm.employee_id`, mentionIds)}`;
@@ -131,8 +136,9 @@ export async function sendMessage(db: Database, actor: MessengerActor, bucket: D
       }));
     }
     const id = newRecordId();
-    tx.insert(s.messages, { id, conversationId: conversation, senderEmployeeId: employeeId, body: stored, sentAt: tx.stamp, idempotencyKey: "messenger:" + tx.id });
-    tx.insert(s.messageReads, { messageId: id, conversationId: conversation, employeeId, readAt: tx.stamp });
+    tx.insert(s.messages, { id, conversationId: conversation, senderEmployeeId: member.employeeId, senderAccountId: member.accountId,
+      body: stored, sentAt: tx.stamp, idempotencyKey: "messenger:" + tx.id });
+    tx.insert(s.messageReads, { messageId: id, conversationId: conversation, ...member, readAt: tx.stamp });
     if (mentions.length) {
       const notify = employeeNotificationAllowed(sql`e.id`, "mention", "inApp");
       tx.write(sql`INSERT INTO message_mentions (message_id,conversation_id,employee_id,name,notified)
@@ -158,13 +164,13 @@ export async function sendMessage(db: Database, actor: MessengerActor, bucket: D
 
 export async function markConversation(db: Database, actor: MessengerActor, body: Record<string, unknown>, now: number) {
   const id = v.integer(body.conversationId);
-  const access = conversationAccess(actor, sql`${id}`);
-  if (!await db.get(sql`SELECT 1 WHERE ${access}`)) throw new AuthError(404, "Conversation unavailable.");
+  const member = await currentMembership(db, actor, id);
+  const access = conversationAccess(actor, sql`${id}`, member);
   if (body.action === "read") {
     v.keys(body, ["action", "conversationId", "through"]);
     const through = v.integer(body.through);
-    await db.run(sql`INSERT INTO message_reads (message_id,conversation_id,employee_id,read_at)
-      SELECT m.id,${id},${actor.account.employeeId},${new Date(now).toISOString()} FROM messages m JOIN messages cursor ON cursor.id=${through} AND cursor.conversation_id=${id}
+    await db.run(sql`INSERT INTO message_reads (message_id,conversation_id,employee_id,account_id,read_at)
+      SELECT m.id,${id},${member.employeeId},${member.accountId},${new Date(now).toISOString()} FROM messages m JOIN messages cursor ON cursor.id=${through} AND cursor.conversation_id=${id}
       WHERE m.conversation_id=${id} AND (julianday(m.sent_at)<julianday(cursor.sent_at)
         OR julianday(m.sent_at)=julianday(cursor.sent_at) AND m.id<=cursor.id)
         AND ${access} ON CONFLICT DO NOTHING`);
@@ -174,7 +180,7 @@ export async function markConversation(db: Database, actor: MessengerActor, body
     const pinned = body.pinned === undefined ? sql`pinned` : sql`${v.boolean(body.pinned)}`;
     const muted = body.muted === undefined ? sql`muted` : sql`${v.boolean(body.muted)}`;
     await db.run(sql`UPDATE conversation_members SET pinned=${pinned},muted=${muted} WHERE conversation_id=${id}
-      AND employee_id=${actor.account.employeeId} AND left_at IS NULL AND ${access}`);
+      AND employee_id IS ${member.employeeId} AND account_id IS ${member.accountId} AND left_at IS NULL AND ${access}`);
   }
   return { saved: true };
 }

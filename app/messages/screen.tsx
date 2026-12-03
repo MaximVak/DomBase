@@ -176,7 +176,7 @@ export function TeamMessenger({ back, initial }: { back: string; initial?: numbe
             {conversation.canLoadOlder && <button type="button" disabled={pending} onClick={() => void older()}>Load older messages</button>}
             {!conversation.messages.length && <p>No messages yet.</p>}
             <ol ref={list} className="messenger-history" aria-label="Conversation messages">
-              {conversation.messages.map(message => <MessageRow key={message.id} message={message} own={message.senderId === data.employeeId} highlighted={message.id === selected.anchor} />)}
+              {conversation.messages.map(message => <MessageRow key={message.id} message={message} own={message.own ?? message.senderId === data.employeeId} highlighted={message.id === selected.anchor} />)}
             </ol>
             <Composer key={selected.id} conversation={selected.id} members={conversation.members} employeeId={data.employeeId}
               onSent={() => { if (selected.anchor) open(selected.id); else void reload(); }} />

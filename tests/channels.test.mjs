@@ -58,7 +58,7 @@ test("company channels follow current roles and announcements protect confirmati
     assert.deepEqual((await ok(await feed("company", employee))).channels, ["company"]);
     assert.equal((await feed("managers", employee)).status, 404);
     assert.deepEqual((await ok(await feed("managers", manager))).channels, ["company", "managers"]);
-    assert.equal((await call("inbox", owner)).status, 403);
+    assert.equal((await ok(await call("inbox", owner))).employeeId, null);
     assert.equal((await ok(await feed("company", owner))).canPublish, true);
     assert.equal((await ok(await feed("company", gm))).canPublish, true);
     assert.equal((await action(manager, announce("company", "Denied"))).status, 403);

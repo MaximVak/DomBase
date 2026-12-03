@@ -358,7 +358,7 @@ export const employeeNotes = sqliteTable("employee_notes", {
 
 export const files = sqliteTable("files", {
   id: text("id").primaryKey().notNull(),
-  employeeId: integer("employee_id").notNull().references(() => employees.id),
+  employeeId: integer("employee_id").references(() => employees.id),
   uploadedByAccountId: integer("uploaded_by_account_id").notNull().references(() => accounts.id),
   objectKey: text("object_key").notNull().unique(),
   fileName: text("file_name").notNull(),
@@ -371,6 +371,7 @@ export const files = sqliteTable("files", {
   uniqueIndex("files_id_employee_idx").on(table.id, table.employeeId),
   index("files_employee_idx").on(table.employeeId),
   check("files_size_status_check", sql`${table.sizeBytes} >= 0 AND ${table.status} IN ('pending', 'ready', 'deleted')`),
+  check("files_employee_or_messenger_check", sql`${table.employeeId} IS NOT NULL OR ${table.objectKey} = 'message-attachments/' || ${table.id}`),
 ]);
 
 export const employeeCertificates = sqliteTable("employee_certificates", {
@@ -784,37 +785,47 @@ export const availabilityDecisions = sqliteTable("availability_decisions", {
 
 export const conversations = sqliteTable("conversations", {
   id: id(),
-  creatorEmployeeId: integer("creator_employee_id").notNull().references(() => employees.id),
+  creatorEmployeeId: integer("creator_employee_id").references(() => employees.id),
+  creatorAccountId: integer("creator_account_id").references(() => accounts.id),
   name: text("name"),
   archivedAt: text("archived_at"),
   version: integer("version").notNull().default(1),
   ...timestamps(),
-});
+}, table => [
+  check("conversations_creator_check", sql`(${table.creatorEmployeeId} IS NULL) <> (${table.creatorAccountId} IS NULL)`),
+]);
 
 export const conversationMembers = sqliteTable("conversation_members", {
   conversationId: integer("conversation_id").notNull().references(() => conversations.id),
-  employeeId: integer("employee_id").notNull().references(() => employees.id),
+  employeeId: integer("employee_id").references(() => employees.id),
+  accountId: integer("account_id").references(() => accounts.id),
   pinned: integer("pinned", { mode: "boolean" }).notNull().default(false),
   muted: integer("muted", { mode: "boolean" }).notNull().default(false),
   joinedAt: text("joined_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   leftAt: text("left_at"),
 }, table => [
-  primaryKey({ columns: [table.conversationId, table.employeeId] }),
+  uniqueIndex("conversation_members_conversation_employee_idx").on(table.conversationId, table.employeeId),
+  uniqueIndex("conversation_members_conversation_account_idx").on(table.conversationId, table.accountId),
   index("conversation_members_employee_idx").on(table.employeeId),
+  index("conversation_members_account_idx").on(table.accountId),
+  check("conversation_members_identity_check", sql`(${table.employeeId} IS NULL) <> (${table.accountId} IS NULL)`),
 ]);
 
 export const messages = sqliteTable("messages", {
   id: id(),
   conversationId: integer("conversation_id").notNull(),
-  senderEmployeeId: integer("sender_employee_id").notNull(),
+  senderEmployeeId: integer("sender_employee_id"),
+  senderAccountId: integer("sender_account_id"),
   body: text("body").notNull(),
   sentAt: text("sent_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   idempotencyKey: text("idempotency_key").unique(),
 }, table => [
   foreignKey({ columns: [table.conversationId, table.senderEmployeeId], foreignColumns: [conversationMembers.conversationId, conversationMembers.employeeId] }),
+  foreignKey({ columns: [table.conversationId, table.senderAccountId], foreignColumns: [conversationMembers.conversationId, conversationMembers.accountId] }),
   uniqueIndex("messages_id_conversation_idx").on(table.id, table.conversationId),
   index("messages_conversation_sent_idx").on(table.conversationId, table.sentAt),
   check("messages_body_check", sql`length(trim(${table.body})) > 0`),
+  check("messages_sender_check", sql`(${table.senderEmployeeId} IS NULL) <> (${table.senderAccountId} IS NULL)`),
 ]);
 
 export const messageAttachments = sqliteTable("message_attachments", {
@@ -844,12 +855,16 @@ export const messageMentions = sqliteTable("message_mentions", {
 export const messageReads = sqliteTable("message_reads", {
   messageId: integer("message_id").notNull(),
   conversationId: integer("conversation_id").notNull(),
-  employeeId: integer("employee_id").notNull(),
+  employeeId: integer("employee_id"),
+  accountId: integer("account_id"),
   readAt: text("read_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, table => [
-  primaryKey({ columns: [table.messageId, table.employeeId] }),
+  uniqueIndex("message_reads_message_employee_idx").on(table.messageId, table.employeeId),
+  uniqueIndex("message_reads_message_account_idx").on(table.messageId, table.accountId),
   foreignKey({ columns: [table.messageId, table.conversationId], foreignColumns: [messages.id, messages.conversationId] }),
   foreignKey({ columns: [table.conversationId, table.employeeId], foreignColumns: [conversationMembers.conversationId, conversationMembers.employeeId] }),
+  foreignKey({ columns: [table.conversationId, table.accountId], foreignColumns: [conversationMembers.conversationId, conversationMembers.accountId] }),
+  check("message_reads_identity_check", sql`(${table.employeeId} IS NULL) <> (${table.accountId} IS NULL)`),
 ]);
 
 export const channelPosts = sqliteTable("channel_posts", {

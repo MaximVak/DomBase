@@ -1,6 +1,6 @@
 import { exchangeHeaderQuery } from "./shift-exchanges";
 import { openScheduleQueries, projectOpenSchedule } from "./open-shift-drafts";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { SQLWrapper } from "drizzle-orm";
 import * as s from "../db/schema";
 import { normalizeScheduleEnforcement } from "../app/schedule-enforcement";
@@ -48,7 +48,9 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
   const member = sql`EXISTS (SELECT 1 FROM conversation_members cm JOIN employees ce ON ce.id = cm.employee_id
     WHERE cm.conversation_id = ${s.conversations.id} AND cm.employee_id = ${ctx.account.employeeId ?? -1}
     AND cm.left_at IS NULL AND ce.active = 1 AND ce.terminated = 0)`;
-  const memberConversation = db.select({ id: s.conversations.id }).from(s.conversations).where(and(member, isNull(s.conversations.archivedAt), allowed(p["messages.read"])));
+  // The workspace popover edits the older employee-only representation.
+  const legacyConversation = and(member, isNull(s.conversations.archivedAt), isNotNull(s.conversations.creatorEmployeeId), allowed(p["messages.read"]));
+  const memberConversation = db.select({ id: s.conversations.id }).from(s.conversations).where(legacyConversation);
   const clockScope = clockRoleScope(ctx, s.clockEvents.roleName);
   const originalAttendanceShift = attendanceLinks && p["schedule.read"] ? sql<number | null>`CASE WHEN ${s.timeCardEdits.revision}=1 THEN (
     SELECT c.shift_id FROM json_each(${s.timeCardEdits.before}, '$.eventIds') source JOIN clock_events c ON c.id=source.value
@@ -103,7 +105,7 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
     db.select().from(s.ptoRequests).where(and(isNull(s.ptoRequests.archivedAt), or(and(allowed(p["time_off.read"]), employeeScope(s.ptoRequests.employeeId)), eq(s.ptoRequests.employeeId, ownEmployee)))).orderBy(s.ptoRequests.requestedAt, s.ptoRequests.id),
     db.select().from(s.availabilityRequests).where(or(and(allowed(p["availability.read"]), employeeScope(s.availabilityRequests.employeeId)), eq(s.availabilityRequests.employeeId, ownEmployee))).orderBy(s.availabilityRequests.submittedAt, s.availabilityRequests.id),
     db.select().from(s.availabilitySlots).where(sql`EXISTS (SELECT 1 FROM availability_requests ar WHERE ar.id = ${s.availabilitySlots.requestId} AND (${allowed(p["availability.read"])} AND ${employeeScope(sql`ar.employee_id`)} OR ar.employee_id = ${ownEmployee}))`),
-    db.select().from(s.conversations).where(and(member, isNull(s.conversations.archivedAt), allowed(p["messages.read"]))).orderBy(s.conversations.id),
+    db.select().from(s.conversations).where(legacyConversation).orderBy(s.conversations.id),
     db.select().from(s.conversationMembers).where(inArray(s.conversationMembers.conversationId, memberConversation)),
     db.select().from(s.messages).where(inArray(s.messages.conversationId, memberConversation)).orderBy(s.messages.sentAt, s.messages.id),
     db.select().from(s.messageReads).where(inArray(s.messageReads.conversationId, memberConversation)),
@@ -183,7 +185,20 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
   });
   state.ptoRequests = pto.map(row => ({ id: row.id, employeeId: row.employeeId, compensation: row.compensation, category: row.category ?? undefined, startDate: row.startDate, endDate: row.endDate, startTime: row.startTime ?? undefined, endTime: row.endTime ?? undefined, reason: row.reason, explanation: p["team.read"] && p["team.private.read"] || row.employeeId === ownEmployee ? row.explanation : "", status: row.status, requestedAt: timestamp(row.requestedAt), decidedAt: row.decidedAt ? timestamp(row.decidedAt) : undefined, decidedByEmployeeId: accounts.find(a => a.id === row.decidedByAccountId)?.employeeId ?? undefined }));
   state.availabilityRequests = availability.map(row => ({ id: row.id, employeeId: row.employeeId, effectiveDate: row.effectiveDate, status: row.status, slots: slots.filter(slot => slot.requestId === row.id).map(slot => ({ day: days[slot.dayOfWeek], preference: slot.preference, startHour: slot.startMinute / 60, endHour: slot.endMinute / 60, location: basicInfo.locationName })), submittedAt: timestamp(row.submittedAt), submittedByName: accounts.find(a => a.id === row.submittedByAccountId)?.name, decidedByName: accounts.find(a => a.id === row.decidedByAccountId)?.name, requestNote: row.requestNote || undefined, decidedAt: row.decidedAt ? timestamp(row.decidedAt) : undefined, decidedByEmployeeId: accounts.find(a => a.id === row.decidedByAccountId)?.employeeId ?? undefined, rejectionNote: row.rejectionNote || undefined }));
-  state.conversations = settings.enableTeamMessaging ? conversations.map(row => ({ id: row.id, name: row.name ?? undefined, creatorEmployeeId: row.creatorEmployeeId, participantIds: members.filter(m => m.conversationId === row.id && !m.leftAt).map(m => m.employeeId), pinnedByEmployeeIds: members.filter(m => m.conversationId === row.id && m.pinned && m.employeeId === ownEmployee).map(m => m.employeeId), mutedByEmployeeIds: members.filter(m => m.conversationId === row.id && m.muted && m.employeeId === ownEmployee).map(m => m.employeeId), messages: messages.filter(message => message.conversationId === row.id).map(message => ({ id: message.id, senderEmployeeId: message.senderEmployeeId, body: message.body, sentAt: timestamp(message.sentAt), readByEmployeeIds: reads.filter(read => read.messageId === message.id).map(read => read.employeeId) })) })) : [];
+  state.conversations = settings.enableTeamMessaging ? conversations.flatMap(row => {
+    if (row.creatorEmployeeId === null) return [];
+    const employeeMembers = members.filter(member => member.conversationId === row.id);
+    return [{
+      id: row.id, name: row.name ?? undefined, creatorEmployeeId: row.creatorEmployeeId,
+      participantIds: employeeMembers.flatMap(member => member.leftAt || member.employeeId === null ? [] : [member.employeeId]),
+      pinnedByEmployeeIds: employeeMembers.some(member => member.pinned && member.employeeId === ownEmployee) ? [ownEmployee] : [],
+      mutedByEmployeeIds: employeeMembers.some(member => member.muted && member.employeeId === ownEmployee) ? [ownEmployee] : [],
+      messages: messages.flatMap(message => message.conversationId !== row.id || message.senderEmployeeId === null ? [] : [{
+        id: message.id, senderEmployeeId: message.senderEmployeeId, body: message.body, sentAt: timestamp(message.sentAt),
+        readByEmployeeIds: reads.flatMap(read => read.messageId !== message.id || read.employeeId === null ? [] : [read.employeeId]),
+      }]),
+    }];
+  }) : [];
   state.scheduleUpdates = notices.filter(row => row.kind === "schedule").map(row => ({ id: row.id, employeeId: row.employeeId, title: row.title, detail: row.detail, at: row.occurredAt }));
   state.hoursRoundingMinutes = settingsRows[0]?.hoursRoundingMinutes as 5 | 10 | 15 ?? 15;
   const departmentManagers = managers.flatMap(link => {

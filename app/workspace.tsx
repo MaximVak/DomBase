@@ -39,6 +39,7 @@ import { OvertimeOptionsPanel } from "./overtime-options";
 import { BreaksCompliancePanel } from "./breaks-compliance";
 import { MessagesSettingsPanel } from "./messages-settings";
 import { PinnedAnnouncements } from "./messages/channels/home";
+import { errorMessage as messengerErrorMessage, messengerAction, requestId as messengerRequestId } from "./messages/client";
 import { EmployeeReliabilityPanel } from "./team/employee-reliability";
 import { defaultPayCalendar, periodFor, retainedThrough } from "../team/rules";
 import { PayrollSettingsPanel } from "./pay-period-settings";
@@ -270,6 +271,7 @@ export default function Home({ account }: { account: DashboardAccount }) {
   const messageMenuRef = useRef<HTMLDivElement>(null);
   const conversationMessagesRef = useRef<HTMLDivElement>(null);
   const messageComposerRef = useRef<HTMLTextAreaElement>(null);
+  const ownerMessageRetry = useRef<{ draft: string; conversationId: number; createRequest: string; sendRequest: string } | null>(null);
   const ptoReviewModalRef = useRef<HTMLDivElement>(null);
   const employeeFilterRef = useRef<HTMLDivElement>(null);
   const ptoHistoryEmployeeFilterRef = useRef<HTMLDivElement>(null);
@@ -1352,6 +1354,24 @@ export default function Home({ account }: { account: DashboardAccount }) {
     }
     if (!body) {
       setMessageError("Enter a message to start the chat.");
+      return;
+    }
+
+    if (account.accessLevel === "owner" && account.employeeId === null) {
+      const draft = JSON.stringify({ recipientIds, body });
+      if (ownerMessageRetry.current?.draft !== draft) {
+        ownerMessageRetry.current = { draft, conversationId: newRecordId(), createRequest: messengerRequestId(), sendRequest: messengerRequestId() };
+      }
+      const { conversationId, createRequest, sendRequest } = ownerMessageRetry.current;
+      setMessageError("");
+      try {
+        await messengerAction({ action: "create", id: createRequest, conversationId, source: "people", people: recipientIds });
+        await messengerAction({ action: "send", id: sendRequest, conversationId, body });
+        ownerMessageRetry.current = null;
+        window.location.assign("/messages?conversation=" + conversationId);
+      } catch (error) {
+        setMessageError(messengerErrorMessage(error));
+      }
       return;
     }
 

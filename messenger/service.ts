@@ -30,16 +30,17 @@ export function createMessengerService(db: Database, auth: Auth, access: Access,
       const ctx = await self.authorize(request);
       const account = ctx.account;
       const activeActor = () => ctx.guard;
-      return { account, activeActor, canPublish: false, personal: { account, activeActor, employeeScope: () => sql`1`, roleScope: () => sql`1`, scheduleScope: "own",
+      return { account, activeActor, canPublish: false, personal: { account, ownerAccountId: null, activeActor, employeeScope: () => sql`1`, roleScope: () => sql`1`, scheduleScope: "own",
         departmentScope: department => sql`EXISTS (SELECT 1 FROM employee_roles er JOIN roles r ON r.id=er.role_id
           WHERE er.employee_id=${account.employeeId} AND er.active=1 AND r.archived=0 AND r.department_id=${department})` } };
     }
     const ctx = await access.workspaceContext(request);
     ctx.requirePermission("messages.read");
     const { id, employeeId } = ctx.account;
+    const ownerAccountId = ctx.account.accessLevel === "owner" ? id : null;
     const activeActor = () => sql`${ctx.activeActor()} AND (${employeeId} IS NULL OR EXISTS (SELECT 1 FROM employees WHERE id=${employeeId} AND active=1 AND terminated=0))`;
     return { account: ctx.account, activeActor, canPublish: ctx.account.accessLevel !== "manager",
-      personal: employeeId ? { account: { id, employeeId }, employeeScope: ctx.employeeFilter, roleScope: ctx.roleFilter, activeActor,
+      personal: employeeId !== null || ownerAccountId !== null ? { account: { id, employeeId }, ownerAccountId, employeeScope: ctx.employeeFilter, roleScope: ctx.roleFilter, activeActor,
       departmentScope: department => ctx.allDepartments ? sql`1` : sql`${department} IN (SELECT value FROM json_each(${JSON.stringify(ctx.departmentIds)}))`,
       scheduleScope: ctx.permissions["schedule.read"] ? "department" : "none" } : undefined };
   }

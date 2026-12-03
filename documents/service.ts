@@ -43,7 +43,7 @@ export function createDocumentService(db: Database, access: Access, options: { b
   }
   async function fileRecord(ctx: Context, id: string, write: boolean) {
     const [row] = await db.select({ file: s.files, upload: s.documentUploads }).from(s.files).innerJoin(s.documentUploads, eq(s.documentUploads.fileId, s.files.id)).where(and(eq(s.files.id, id), sql`${s.files.status} <> 'deleted'`)).limit(1);
-    if (!row) throw new AuthError(404, "Document not found.");
+    if (!row || row.file.employeeId === null) throw new AuthError(404, "Document not found.");
     await employee(ctx, row.file.employeeId, write, row.upload.isProfilePhoto ? "photo" : row.upload.kind);
     if (write && row.file.uploadedByAccountId !== ctx.account.id) throw new AuthError(403, "This upload belongs to a different account.");
     return { file: row.file, upload: row.upload.isProfilePhoto ? { ...row.upload, kind: "photo" as const } : row.upload };

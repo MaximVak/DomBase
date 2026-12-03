@@ -147,6 +147,60 @@ test("team messenger keeps groups, mentions, searches and R2 attachments private
     thread = byThread(await ok(await call("inbox", employee)), conversationId);
     assert.equal(thread.mentions, 0); assert.equal(thread.pinned, true);
   });
+  await t.test("an unlinked Owner can send as their account and an employee can receive and reply", async () => {
+    const ownerAccount = f.secondOwner;
+    assert.equal(ownerAccount.employeeId, null);
+    const accountCookie = await login(ownerAccount);
+    const unlinkedManager = await login(f.generalManager);
+    assert.equal((await call("inbox", unlinkedManager)).status, 403);
+    assert.equal((await call("history?conversation=" + f.conversationA.id, accountCookie)).status, 404);
+    assert.ok((await ok(await call("roster", accountCookie))).people.some(person => person.id === f.a.id));
+
+    const direct = create({ source: "people", departmentId: undefined, people: [f.a.id] });
+    const { id } = await ok(await action(accountCookie, direct), 201);
+    const [thread] = await db.select().from(schema.conversations).where(eq(schema.conversations.id, id));
+    assert.equal(thread.creatorEmployeeId, null);
+    assert.equal(thread.creatorAccountId, ownerAccount.id);
+    const ownerUpload = await ok(await call("files?conversation=" + id, accountCookie, pdf, {
+      "Content-Type": "application/pdf", "x-file-name": "Owner note.pdf", "x-upload-id": newToken(),
+    }), 201);
+    const [file] = await db.select().from(schema.files).where(eq(schema.files.id, ownerUpload.id));
+    assert.equal(file.employeeId, null);
+    assert.equal(file.uploadedByAccountId, ownerAccount.id);
+    const message = { ...send("Owner-only account test", [], [ownerUpload.id]), conversationId: id };
+    const sent = await ok(await action(accountCookie, message), 201);
+    assert.deepEqual(await ok(await action(accountCookie, message), 201), sent);
+    const [stored] = await db.select().from(schema.messages).where(eq(schema.messages.id, sent.id));
+    assert.equal(stored.senderEmployeeId, null);
+    assert.equal(stored.senderAccountId, ownerAccount.id);
+
+    const employeeThread = byThread(await ok(await call("inbox", employee)), id);
+    assert.equal(employeeThread.title, ownerAccount.displayName);
+    assert.equal(employeeThread.unread, 1);
+    const employeeHistory = await ok(await call("history?conversation=" + id, employee));
+    assert.deepEqual(employeeHistory.messages.map(({ body, sender, own }) => ({ body, sender, own })), [
+      { body: message.body, sender: ownerAccount.displayName, own: false },
+    ]);
+    assert.equal((await ok(await call("history?conversation=" + id, accountCookie))).messages[0].own, true);
+    assert.equal((await ok(await call("search?term=Owner-only", employee))).hits[0].id, sent.id);
+    assert.equal((await call("history?conversation=" + id, owner)).status, 404);
+    assert.equal((await call("files/" + ownerUpload.id, owner)).status, 404);
+    const download = await call("files/" + ownerUpload.id, employee);
+    assert.equal(download.status, 200);
+    assert.deepEqual(new Uint8Array(await download.arrayBuffer()), pdf);
+
+    await ok(await action(employee, { action: "read", conversationId: id, through: sent.id }));
+    assert.equal(byThread(await ok(await call("inbox", employee)), id).unread, 0);
+    const reply = await ok(await action(employee, { ...send("Employee received it"), conversationId: id }), 201);
+    assert.equal(byThread(await ok(await call("inbox", accountCookie)), id).unread, 1);
+    await ok(await action(accountCookie, { action: "read", conversationId: id, through: reply.id }));
+    await ok(await action(accountCookie, { action: "preferences", conversationId: id, pinned: true }));
+    const ownerThread = byThread(await ok(await call("inbox", accountCookie)), id);
+    assert.equal(ownerThread.unread, 0);
+    assert.equal(ownerThread.pinned, true);
+    assert.equal((await db.select().from(schema.accounts).where(eq(schema.accounts.id, ownerAccount.id)))[0].employeeId, null);
+    assert.deepEqual(await db.all(sql`PRAGMA foreign_key_check`), []);
+  });
   await t.test("unused attachment bytes expire and team messaging uses the existing company setting", async () => {
     const unused = newToken();
     await ok(await upload(unused), 201);
