@@ -90,7 +90,7 @@ export function createWorkforceService(db: Database, access: ReturnType<typeof c
         if (request.method !== "GET") return json({ error: "Method not allowed." }, 405, { Allow: "GET" });
         const readReport = { "reports-overview": readReportsOverview, "reports-hours": readReportsHours,
           "reports-attendance": readReportsAttendance, "reports-labor": readReportsLabor }[action];
-        return json(await readReport(db, ctx, url, options.fieldKey, now()));
+        return json(await readReport(db, ctx, url, { fieldKey: options.fieldKey, secret: options.secret, now: now() }));
       }
       if (action === "shift-exchanges") {
         if (request.method === "GET") return json(await readManagerExchanges(db, ctx, url, options));

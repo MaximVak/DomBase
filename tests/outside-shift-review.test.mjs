@@ -29,7 +29,7 @@ test("outside-shift reviews preserve original clocks and deduct actual meals", {
   const f = await seedWorkforceFixture(db, schema, loadServerModule, password);
   const auth = createAuthService(db, { secret });
   const access = createAccessService(db, auth);
-  const workspace = createWorkforceService(db, access, { secret, fieldKey, now: () => Date.parse("2026-11-10T20:00:00Z") });
+  const workspace = createWorkforceService(db, access, { secret, fieldKey, now: () => Date.parse("2026-12-17T20:00:00Z") });
   const origin = "http://localhost:3000";
   const request = (service, path, cookie, body) => service.handle(new Request(origin + path, {
     method: body === undefined ? "GET" : "POST",
@@ -44,20 +44,26 @@ test("outside-shift reviews preserve original clocks and deduct actual meals", {
     return cookiesOf(response)[0];
   }
   const [owner, manager] = await Promise.all([login(f.owner.email), login(f.manager.email)]);
-  const dates = { start: "2026-11-09", end: "2026-11-09" };
+  const dates = { start: "2026-12-16", end: "2026-12-16" };
   const [person] = await db.insert(schema.employees).values({ name: "Outside shift example", roleId: f.roleA.id, pinHash: newToken() }).returning();
   await db.insert(schema.employeeRoles).values({ employeeId: person.id, roleId: f.roleA.id });
+  await db.insert(schema.wageRates).values({ employeeId: person.id, roleId: f.roleA.id, basis: "hourly", amountCents: 2400,
+    effectiveDate: dates.start, recordedByAccountId: f.owner.id });
   const [published] = await db.insert(schema.schedulePublications).values({ version: 936, publishedByAccountId: f.owner.id }).returning();
   const [shift] = await db.insert(schema.shifts).values({ employeeId: person.id, roleId: f.roleA.id, date: dates.start,
     startTime: "09:00", endTime: "17:00", publicationId: published.id }).returning();
-  const start = "2026-11-09T16:56:00.000Z", end = "2026-11-10T01:04:00.000Z";
-  const scheduledStart = "2026-11-09T17:00:00.000Z", scheduledEnd = "2026-11-10T01:00:00.000Z";
+  const start = "2026-12-16T16:56:00.000Z", end = "2026-12-17T01:04:00.000Z";
+  const scheduledStart = "2026-12-16T17:00:00.000Z", scheduledEnd = "2026-12-17T01:00:00.000Z";
   const raw = await db.insert(schema.clockEvents).values([
     { eventType: "in", occurredAt: start, clockDetails: { california: true, scheduledStart, scheduledShift: {
       status: "matched", shiftId: shift.id, roleId: f.roleA.id, publicationId: published.id, startsAt: scheduledStart, endsAt: scheduledEnd,
     } } },
-    { eventType: "break", occurredAt: "2026-11-09T20:00:00.000Z", clockDetails: { breakKind: "meal" } },
-    { eventType: "break_end", occurredAt: "2026-11-09T20:30:00.000Z" },
+    { eventType: "break", occurredAt: "2026-12-16T18:30:00.000Z", clockDetails: { breakKind: "rest" } },
+    { eventType: "break_end", occurredAt: "2026-12-16T18:40:00.000Z" },
+    { eventType: "break", occurredAt: "2026-12-16T20:00:00.000Z", clockDetails: { breakKind: "meal" } },
+    { eventType: "break_end", occurredAt: "2026-12-16T20:30:00.000Z" },
+    { eventType: "break", occurredAt: "2026-12-16T23:00:00.000Z", clockDetails: { breakKind: "rest" } },
+    { eventType: "break_end", occurredAt: "2026-12-16T23:10:00.000Z" },
     { eventType: "out", occurredAt: end },
   ].map(event => ({ ...event, employeeId: person.id, roleName: f.roleA.name, shiftId: shift.id, source: "system" }))).returning();
   const params = new URLSearchParams(dates);
@@ -70,6 +76,9 @@ test("outside-shift reviews preserve original clocks and deduct actual meals", {
   const exportRoute = "accountant-export?" + params;
   const readExport = async (selection, actor = owner) => ok(await call(exportRoute, actor, selection));
   const exportHours = async () => (await readExport()).rows.find(row => row.employeeId === person.id).total;
+  const report = async (name, actor = owner) => ok(await call(`reports-${name}?` + params, actor));
+  assert.equal((await report("overview")).labor.estimatedCents, 18320);
+  assert.equal((await report("labor")).totals.estimatedCents, 18320);
   assert.equal(await exportHours(), 7.63);
   const item = await read();
   assert.deepEqual([item.start, item.end, item.outsideShift.scheduledStart, item.outsideShift.scheduledEnd], [start, end, scheduledStart, scheduledEnd]);
@@ -92,10 +101,12 @@ test("outside-shift reviews preserve original clocks and deduct actual meals", {
   assert.ok((await readExport()).earlyCheckIns.some(entry => entry.eventId === raw[0].id));
   const [legacy] = await db.insert(schema.timesheetLockEvents).values({ targetKey: reviewed.key, employeeId: person.id, roleId: f.roleA.id,
     startDate: dates.start, endDate: dates.end, startsAt: start, endsAt: end, actorAccountId: f.owner.id, action: "lock",
-    createdAt: "2026-11-08T21:00:00.000Z" }).returning();
-  await db.update(schema.locationSettings).set({ reviewedPayEffectiveDate: dates.start, reviewedPayActivatedAt: "2026-11-08T22:00:00.000Z" });
-  await assert.rejects(db.update(schema.locationSettings).set({ reviewedPayEffectiveDate: "2026-11-16" }), /cutoff|Failed query/);
+    createdAt: "2026-12-02T21:00:00.000Z" }).returning();
+  await db.update(schema.locationSettings).set({ reviewedPayEffectiveDate: dates.start, reviewedPayActivatedAt: "2026-12-02T22:00:00.000Z" });
+  await assert.rejects(db.update(schema.locationSettings).set({ reviewedPayEffectiveDate: "2026-12-17" }), /cutoff|Failed query/);
   assert.equal(await exportHours(), 7.63);
+  assert.equal((await report("overview")).labor.estimatedCents, 18320);
+  assert.equal((await report("labor")).totals.estimatedCents, 18320);
   assert.equal((await read()).outsideShift.canReview, false);
   assert.equal((await readExport()).reviewedPayFrom, dates.start);
   assert.equal((await call(exportRoute, owner, { scheduledStartIds: [raw[0].id] })).status, 409);
@@ -107,11 +118,24 @@ test("outside-shift reviews preserve original clocks and deduct actual meals", {
   const { accountantCells } = await loadServerModule("workforce/accountant-report.ts");
   const cells = accountantCells(await readExport()).find(row => row[0] === person.name);
   assert.deepEqual(cells.slice(3), [7.5, 0, 0, 0, 7.5]);
+  await t.test("Reports price reviewed pay while keeping recorded hours and attendance", async () => {
+    const [overview, labor, hours, attendance] = await Promise.all(["overview", "labor", "hours", "attendance"].map(name => report(name)));
+    assert.equal(overview.labor.estimatedCents, 18000);
+    assert.equal(labor.totals.estimatedCents, 18000);
+    assert.equal(labor.totals.totalCents, 18000);
+    assert.deepEqual(labor.roles.map(row => [row.role, row.totalCents]), [[f.roleA.name, 18000]]);
+    assert.deepEqual(labor.departments.map(row => [row.id, row.totalCents]), [[f.roleA.departmentId, 18000]]);
+    assert.equal(overview.time.workedSeconds, 458 * 60);
+    assert.equal(hours.totals.workedSeconds, 458 * 60);
+    const clocks = attendance.shifts.find(row => row.shiftId === shift.id);
+    assert.deepEqual([clocks.arrivalSeconds, clocks.departureSeconds], [-240, 240]);
+    assert.equal((await call("reports-labor?" + params, manager)).status, 403);
+  });
   await db.update(schema.shifts).set({ startTime: "09:15", endTime: "17:30" }).where(eq(schema.shifts.id, shift.id));
   assert.deepEqual((await read()).outsideShift, reviewed.outsideShift);
   await ok(await submit(body(await read(), { kind: "partial", offDutyMinutes: 2 }, worked, "Confirmed two minutes of preparation and four minutes of closing work.")));
   const amended = await read();
-  assert.equal(amended.outsideShift.decision.paidStart, "2026-11-09T16:58:00.000Z");
+  assert.equal(amended.outsideShift.decision.paidStart, "2026-12-16T16:58:00.000Z");
   assert.equal(amended.outsideShift.decision.paidEnd, end);
   assert.deepEqual(amended.outsideShift.paidHours, { regular: 7.6, overtime: 0, doubleTime: 0 });
   const lockState = await ok(await call("timesheet-locks?" + params, owner));
@@ -124,7 +148,9 @@ test("outside-shift reviews preserve original clocks and deduct actual meals", {
     { accountId: f.generalManager.id, permission: "wages.read", allowed: false },
   ]).onConflictDoUpdate({ target: [schema.accountPermissions.accountId, schema.accountPermissions.permission], set: { allowed: sql`excluded.allowed` } });
   const accountant = await login(f.generalManager.email);
-  const workweek = new URLSearchParams({ start: dates.start, end: "2026-11-15" });
+  assert.equal((await report("overview", accountant)).labor, undefined);
+  assert.equal((await call("reports-labor?" + params, accountant)).status, 403);
+  const workweek = new URLSearchParams({ start: "2026-12-14", end: "2026-12-20" });
   const scopedState = await ok(await call("state?" + workweek, accountant));
   assert.deepEqual(scopedState.state.employees.find(employee => employee.id === person.id).wageRates, []);
   assert.deepEqual(scopedState.reviewedPay.classifications[`clock-${raw[0].id}-${dates.start}`], { regular: 7.6, ot: 0, doubleOt: 0 });

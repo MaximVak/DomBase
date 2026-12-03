@@ -39,7 +39,7 @@ export function LaborDetail({ report }: { report: ReportsLabor }) {
         {holidayPayEnabled && <><Metric label="Holiday premium">{showAmount(totals.holidayPremiumCents)}</Metric>
           <Metric label="Total labor cost">{showAmount(totals.totalCents)}</Metric></>}
       </dl>
-      <p className="reports-note">Estimated wages use recorded Timesheets pay, including overtime, paid leave and verified break premiums.{holidayPayEnabled && " Holiday premium follows its separate Timesheets column."}</p>
+      <p className="reports-note">Estimated wages use Timesheets pay, including approved time reviews, overtime, paid leave and verified break premiums.{holidayPayEnabled && " Holiday premium follows its separate Timesheets column."}</p>
       {totals.totalCents === null && <p className="reports-note" role="status">Review incomplete time or wage records in Timesheets. Complete groups show their own estimates.</p>}
       {!roles.length && <p className="reports-note">No payable activity in this date range.</p>}
     </section>

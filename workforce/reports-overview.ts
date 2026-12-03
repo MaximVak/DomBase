@@ -63,7 +63,10 @@ export type ReportsLabor = ReportScope & {
 const incompleteTime = new Set(["Missing clock-out", "Clock time needs review", "Confirm unfinished break"]);
 const seconds = (hours: number | null) => Math.round((hours ?? 0) * 3600);
 
-async function readReportSource(db: Database, ctx: Context, url: URL, fieldKey: string, now: number, attendanceLinks = false) {
+type ReportOptions = { fieldKey: string; secret: string; now: number };
+
+async function readReportSource(db: Database, ctx: Context, url: URL, { fieldKey, secret, now }: ReportOptions,
+  { attendanceLinks = false, reviewedWages = false } = {}) {
   ctx.requirePermission("reports.read");
   const [site] = await db.select({ location: s.business.locationName, city: s.business.city, zone: s.business.timeZone, settings: s.locationSettings })
     .from(s.business).leftJoin(s.locationSettings, eq(s.locationSettings.businessId, s.business.id))
@@ -81,7 +84,8 @@ async function readReportSource(db: Database, ctx: Context, url: URL, fieldKey: 
   }
   const dataPeriod = { start: weekStart(period.start, settings.workWeekStart), end: offsetDate(weekStart(period.end, settings.workWeekStart), 6) };
   const canSchedule = ctx.permissions["schedule.read"], canTime = ctx.permissions["timesheets.read"];
-  const view = canTime ? await workspaceSnapshot(db, ctx, fieldKey, dataPeriod, { attendanceLinks }) : null;
+  const payroll = reviewedWages && ctx.allDepartments && ctx.permissions["wages.read"] ? { secret, now } : undefined;
+  const view = canTime ? await workspaceSnapshot(db, ctx, fieldKey, dataPeriod, { attendanceLinks, payroll }) : null;
   if (view && (view.settings.workWeekStart !== settings.workWeekStart || view.basicInfo.timeZone !== site.zone)) {
     throw new AuthError(409, "Workweek settings changed. Apply the report dates again.");
   }
@@ -102,16 +106,17 @@ async function readReportSource(db: Database, ctx: Context, url: URL, fieldKey: 
     .map(id => ({ id, name: "", role: "", wage: "", active: true }));
   const scope = { period, location: view?.basicInfo.locationName ?? site.location, companyWide: ctx.allDepartments };
   return { scope, city: view?.basicInfo.city ?? site.city, canSchedule, canTime, published, employees, state, dataPeriod, priorDay,
-    settings: reportSettings, zone: site.zone, pto: view?.permissions["time_off.read"] ? view.state.ptoRequests : view?.timesheetLeave ?? [], revision: view?.revision };
+    settings: reportSettings, zone: site.zone, pto: view?.permissions["time_off.read"] ? view.state.ptoRequests : view?.timesheetLeave ?? [],
+    revision: view?.revision, reviewedPay: view?.reviewedPay };
 }
 
 type ReportSource = Awaited<ReturnType<typeof readReportSource>>;
 
-function reportTime({ scope, employees, state, published, pto, dataPeriod, priorDay, settings, zone }: ReportSource, now: number) {
+function reportTime({ scope, employees, state, published, pto, dataPeriod, priorDay, settings, zone, reviewedPay }: ReportSource, now: number) {
   const cards = buildTimeCards({ ...dataPeriod, start: priorDay, employees, events: state?.clockEvents ?? [], shifts: published,
     adjustments: state?.hoursAdjustments ?? [], pto, now, timeZone: zone, rounding: "actual", weekStart: settings.workWeekStart,
     mandatoryMealBreak: settings.mandatoryMealBreak, mealBreakAfterHours: settings.mealBreakAfterHours,
-    mealBreakMinutes: settings.mealBreakMinutes, overtimePolicy: settings, holidayPolicy: settings,
+    mealBreakMinutes: settings.mealBreakMinutes, overtimePolicy: settings, holidayPolicy: settings, reviewedPay,
     overtimeScope: { companyWide: scope.companyWide, dataPeriod },
     breakPremiumPolicy: settings.breakPremiums ? { companyWide: scope.companyWide, dataPeriod,
       mealLimit: settings.mealPremiumLimit, restLimit: settings.restPremiumLimit } : undefined,
@@ -139,8 +144,9 @@ async function assertReportCurrent(db: Database, ctx: Context, revision?: number
   if (revision !== undefined && current.revision !== revision) throw new AuthError(409, "Report data changed. Apply the report dates again.");
 }
 
-export async function readReportsOverview(db: Database, ctx: Context, url: URL, fieldKey: string, now: number): Promise<ReportsOverview> {
-  const source = await readReportSource(db, ctx, url, fieldKey, now, true);
+export async function readReportsOverview(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsOverview> {
+  const source = await readReportSource(db, ctx, url, options, { attendanceLinks: true, reviewedWages: true });
+  const { now } = options;
   const { scope, canSchedule, canTime, published, settings, revision } = source;
   const { selected, unresolved } = reportTime(source, now);
   const { period } = scope;
@@ -163,12 +169,12 @@ export async function readReportsOverview(db: Database, ctx: Context, url: URL, 
   return result;
 }
 
-export async function readReportsHours(db: Database, ctx: Context, url: URL, fieldKey: string, now: number): Promise<ReportsHours> {
+export async function readReportsHours(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsHours> {
   ctx.requirePermission("schedule.read");
   ctx.requirePermission("timesheets.read");
-  const source = await readReportSource(db, ctx, url, fieldKey, now);
+  const source = await readReportSource(db, ctx, url, options);
   const { scope, employees, settings, revision } = source;
-  const { selected, unresolved } = reportTime(source, now);
+  const { selected, unresolved } = reportTime(source, options.now);
   const canCalculatePremium = ctx.allDepartments && ctx.permissions["wages.read"];
 
   function summarize(cards: TimeCard[]): ReportHours {
@@ -203,19 +209,19 @@ export async function readReportsHours(db: Database, ctx: Context, url: URL, fie
   return { ...scope, canViewLabor: ctx.permissions["wages.read"], totals: summarize(selected), days, team };
 }
 
-export async function readReportsAttendance(db: Database, ctx: Context, url: URL, fieldKey: string, now: number): Promise<ReportsAttendance> {
+export async function readReportsAttendance(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsAttendance> {
   ctx.requirePermission("schedule.read");
   ctx.requirePermission("timesheets.read");
-  const source = await readReportSource(db, ctx, url, fieldKey, now, true);
-  const attendance = await reportAttendance(db, ctx, source, now);
+  const source = await readReportSource(db, ctx, url, options, { attendanceLinks: true });
+  const attendance = await reportAttendance(db, ctx, source, options.now);
   await assertReportCurrent(db, ctx, source.revision);
   return { ...source.scope, canViewLabor: ctx.permissions["wages.read"], zone: source.zone, lateMinutes: source.settings.lateMinutes, ...attendance };
 }
 
-export async function readReportsLabor(db: Database, ctx: Context, url: URL, fieldKey: string, now: number): Promise<ReportsLabor> {
+export async function readReportsLabor(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsLabor> {
   ctx.requirePermission("timesheets.read");
   ctx.requirePermission("wages.read");
-  const source = await readReportSource(db, ctx, url, fieldKey, now);
+  const source = await readReportSource(db, ctx, url, options, { reviewedWages: true });
   const { scope, city, canSchedule, settings, revision } = source;
   const { holidayPayEnabled, workWeekStart } = settings;
   const report = { ...scope, city, canCompare: canSchedule, holidayPayEnabled };
@@ -223,7 +229,7 @@ export async function readReportsLabor(db: Database, ctx: Context, url: URL, fie
     await assertReportCurrent(db, ctx, revision);
     return { ...report, totals: { estimatedCents: null, breakPremiumCents: null, holidayPremiumCents: null, totalCents: null }, departments: [], roles: [] };
   }
-  const { selected, unresolved } = reportTime(source, now);
+  const { selected, unresolved } = reportTime(source, options.now);
   // Keep historical assignments even when a role or department has since been archived.
   const roleDepartments = await db.select({ name: s.roles.name, departmentId: s.roles.departmentId, department: s.departments.name })
     .from(s.roles).leftJoin(s.departments, eq(s.roles.departmentId, s.departments.id)).where(ctx.activeActor());
