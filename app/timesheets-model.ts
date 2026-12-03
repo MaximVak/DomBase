@@ -291,7 +291,9 @@ export function buildTimeCards(input: {
     const adjustmentsByDate = new Map<string, number>();
     for (const adjustment of input.adjustments.filter(a => a.employeeId === employee.id && a.date >= contextStart && a.date <= contextEnd)) adjustmentsByDate.set(adjustment.date, (adjustmentsByDate.get(adjustment.date) ?? 0) + adjustment.hours);
     for (const [date, hours] of adjustmentsByDate) {
-      const card = cards.find(card => card.date === date) ?? dayCard(date);
+      const existing = cards.find(card => card.date === date);
+      if (!existing && hours === 0) continue;
+      const card = existing ?? dayCard(date);
       card.adjustment = hours; card.notes.push(`Manual hours adjustment: ${hours >= 0 ? "+" : ""}${hours.toFixed(2)} hours`);
     }
     const paidLeave = input.pto.filter(request => request.employeeId === employee.id && request.status === "approved" && request.compensation === "paid");
