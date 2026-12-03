@@ -9,6 +9,9 @@ export function periodFor(date: string, period: PayPeriod = defaultPayCalendar.p
   const length = period === "biweekly" ? 14 : 7; const offset = Math.floor((day(date).getTime() - day(anchor).getTime()) / 86400000 / length) * length;
   const start = plusDays(anchor, offset); return { start, end: plusDays(start, length - 1) };
 }
+export function firstFullPayPeriodAfter(date: string, calendar: PayCalendar) {
+  return plusDays(periodFor(date, calendar.payPeriod, calendar.anchorDate).end, 1);
+}
 export function retainedThrough(termination: string, weekStart: number, period: PayPeriod, anchor: string) {
   const endOfWeek = plusDays(termination, 6 - ((day(termination).getUTCDay() - weekStart + 7) % 7));
   return endOfWeek > periodFor(termination, period, anchor).end ? endOfWeek : periodFor(termination, period, anchor).end;

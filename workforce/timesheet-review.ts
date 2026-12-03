@@ -19,6 +19,7 @@ import { timesheetCardKey } from "./timesheet-lock-types";
 import { activeTimesheetLock, periodLockByDate, periodLockByTime, requireTimesheetUnlocked } from "./timesheet-lock-guards";
 import { outsideShiftChoices, reviewedPaidBounds, timeOutsideShift } from "./outside-shift";
 import type { OutsideShift, OutsideShiftChoice, PaidBounds } from "./outside-shift";
+import { clockReviewFacts, outsideShiftClockVersion, outsideShiftDecisionQuery } from "./reviewed-pay";
 
 type Options = { secret: string; fieldKey: string; now: number };
 type Shift = { id: number; employeeId: number; date: string; start: string; end: string; role: string; version: number };
@@ -95,10 +96,10 @@ function cardCandidates(view: WorkspaceData, shifts: Shift[], range: WorkspacePe
     work.push({ employeeId: employee.id, start: Date.parse(first.start), end: first.end ? Date.parse(first.end) : options.now });
     const events = first.eventIds.flatMap(id => byEvent.get(id) ?? []);
     const key = timesheetCardKey(employee.id, firstEventId, events[0]?.cardId);
-    const facts = events.map(event => [event.id, event.type, event.at, event.automatic, event.assistedStatus, event.clockDetails]);
+    const facts = clockReviewFacts(events);
     const outside = timeOutsideShift(events);
     if (outside) {
-      const clockVersion = rateKey(options.secret, canonical([key, first.role, facts]));
+      const clockVersion = outsideShiftClockVersion(options.secret, key, first.role, facts);
       outsideCandidates.set(key, { key, clockVersion, firstEventId, outside });
     }
     if (!visible.length) continue;
@@ -164,7 +165,10 @@ export function clockReviewGuard(stamp: { clock: number; reports: number }) {
 export async function readTimesheetReviewState(db: Database, ctx: Context, range: WorkspacePeriod, options: Options, includeNoShows = true) {
   const expanded = { start: addDays(range.start, -8), end: addDays(range.end, 8) };
   const initial = await readStamp(db);
-  const [view, shifts] = await Promise.all([workspaceSnapshot(db, ctx, options.fieldKey, expanded), readShifts(db, ctx, expanded)]);
+  const [view, shifts] = await Promise.all([
+    workspaceSnapshot(db, ctx, options.fieldKey, expanded, { payroll: options }),
+    readShifts(db, ctx, expanded),
+  ]);
   const { cards, work, outsideCandidates, input } = cardCandidates(view, shifts, range, options);
   const absences = includeNoShows ? await noShowCandidates(db, ctx, view, shifts, range, options, work) : [];
   const candidates = [...cards, ...absences];
@@ -173,15 +177,7 @@ export async function readTimesheetReviewState(db: Database, ctx: Context, range
     .innerJoin(s.accounts, eq(s.accounts.id, s.timesheetReviews.actorAccountId))
     .where(sql`${s.timesheetReviews.targetKey} IN (SELECT value FROM json_each(${targetKeys}))`) : [];
   const [outsideReviews, locks] = outsideCandidates.size ? await db.batch([
-    db.select({ review: s.timesheetOutsideShiftReviews, actor: s.accounts.displayName }).from(s.timesheetOutsideShiftReviews)
-      .innerJoin(s.accounts, eq(s.accounts.id, s.timesheetOutsideShiftReviews.actorAccountId))
-      .where(sql`(${s.timesheetOutsideShiftReviews.targetKey}, ${s.timesheetOutsideShiftReviews.clockVersion}) IN (
-        SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]')
-        FROM json_each(${JSON.stringify([...outsideCandidates.values()].map(({ key, clockVersion }) => [key, clockVersion]))}))
-        AND NOT EXISTS (SELECT 1 FROM timesheet_outside_shift_reviews newer
-          WHERE newer.target_key = ${s.timesheetOutsideShiftReviews.targetKey}
-          AND newer.clock_version = ${s.timesheetOutsideShiftReviews.clockVersion}
-          AND newer.id > ${s.timesheetOutsideShiftReviews.id})`),
+    outsideShiftDecisionQuery(db, outsideCandidates.values()),
     db.select({ key: sql<string>`l.target_key`, company: sql<number>`l.employee_id IS NULL`,
       start: sql<string>`l.starts_at`, end: sql<string>`l.ends_at` }).from(sql`timesheet_lock_events l`)
       .where(sql`${activeTimesheetLock} AND l.start_date <= ${expanded.end} AND l.end_date >= ${expanded.start}`),
@@ -198,7 +194,11 @@ export async function readTimesheetReviewState(db: Database, ctx: Context, range
   }
   const paidCards = new Map<number, TimeCard[]>();
   if (reviewedPaidTime.size && ctx.allDepartments && ctx.permissions["wages.read"]) {
-    for (const card of buildTimeCards({ ...input, reviewedPaidTime })) {
+    const reviewed = view.reviewedPay;
+    const estimates = !reviewed || range.start < reviewed.effectiveDate ? buildTimeCards({ ...input, reviewedPaidTime }) : [];
+    const active = reviewed && range.end >= reviewed.effectiveDate ? buildTimeCards({ ...input, reviewedPay: reviewed }) : [];
+    for (const card of [...estimates.filter(card => !reviewed || card.date < reviewed.effectiveDate),
+      ...active.filter(card => reviewed && card.date >= reviewed.effectiveDate)]) {
       const first = card.eventIds[0];
       if (!reviewedPaidTime.has(first)) continue;
       const own = paidCards.get(first) ?? [];

@@ -202,6 +202,8 @@ export const business = sqliteTable("business", {
 
 export const locationSettings = sqliteTable("location_settings", {
   businessId: integer("business_id").primaryKey().references(() => business.id),
+  reviewedPayEffectiveDate: text("reviewed_pay_effective_date"),
+  reviewedPayActivatedAt: text("reviewed_pay_activated_at"),
   clockInPhotos: integer("clock_in_photos", { mode: "boolean" }).notNull().default(false),
   holidayPayEnabled: integer("holiday_pay_enabled", { mode: "boolean" }).notNull().default(false),
   holidayPayMultiplier: real("holiday_pay_multiplier").notNull().default(1.5),

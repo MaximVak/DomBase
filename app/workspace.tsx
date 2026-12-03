@@ -5388,6 +5388,8 @@ export default function Home({ account }: { account: DashboardAccount }) {
               publishedSchedule={shared.data.timesheetSchedule}
               scheduleRoundingMinutes={state.hoursRoundingMinutes}
               payCalendar={shared.data.teamPeriod}
+              reviewedPay={shared.data.reviewedPay}
+              onOutsideReviewSaved={shared.refresh}
               canEdit={shared.data.permissions["timesheets.manage"]}
               canLockCards={shared.data.permissions["timesheets.manage"] && shared.data.permissions["timesheets.lock"]}
               canLockOwnCard={account.accessLevel === "owner"}

@@ -1,11 +1,10 @@
-import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { AuthError, readAuthBody } from "../auth/http";
 import * as s from "../db/schema";
 import { addDays, buildTimeCards, totalMetrics, weekStartFor, workDate, workTime } from "../app/timesheets-model";
 import type { TimeCard } from "../app/timesheets-model";
 import { accountantEarlyWindowMs } from "../kiosk/break-rules";
 import { defaultPayCalendar, periodFor, rateFor } from "../team/rules";
-import type { WageRate } from "../team/rules";
 import { roundReportHours } from "./accountant-report";
 import type { AccountantReport, AccountantRow } from "./accountant-report";
 import type { Context, Database } from "./context";
@@ -13,6 +12,7 @@ import { offsetDate, workspacePeriod } from "./period";
 import { workspaceSnapshot } from "./snapshot";
 import { approvedLeaveMinutesByDay, type LeaveDates } from "./leave-duration";
 import { activeTimesheetLock } from "./timesheet-lock-guards";
+import { readPayrollWageRates } from "./reviewed-pay";
 import * as v from "./validation";
 
 const annualPeriods = { weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 } as const;
@@ -34,7 +34,7 @@ function stagingFixtureIds(value?: string): ReadonlySet<number> {
   return new Set(ids.map(Number));
 }
 
-export async function readAccountantReport(db: Database, ctx: Context, request: Request, fieldKey: string, now: number, configuredFixtureIds?: string): Promise<AccountantReport> {
+export async function readAccountantReport(db: Database, ctx: Context, request: Request, fieldKey: string, secret: string, now: number, configuredFixtureIds?: string): Promise<AccountantReport> {
   ctx.requirePermission("timesheets.read");
   ctx.requirePermission("exports.timesheets");
   if (!ctx.allDepartments) throw new AuthError(403, "The accountant export requires company-wide Timesheets access.");
@@ -56,22 +56,14 @@ export async function readAccountantReport(db: Database, ctx: Context, request: 
   const dataPeriod = { start: weekStartFor(period.start, weekStart), end: addDays(weekStartFor(period.end, weekStart), 6) };
 
   // Read pay classification server-side even when an accountant cannot view wage amounts or leave details.
-  const [view, rateRows, leave] = await Promise.all([
-    workspaceSnapshot(db, ctx, fieldKey, dataPeriod),
-    db.select({ id: s.wageRates.id, employeeId: s.wageRates.employeeId, roleId: s.wageRates.roleId, role: s.roles.name,
-      basis: s.wageRates.basis, effectiveDate: s.wageRates.effectiveDate, amountCents: s.wageRates.amountCents, overtimeExempt: s.wageRates.overtimeExempt })
-      .from(s.wageRates).leftJoin(s.roles, eq(s.wageRates.roleId, s.roles.id)).where(and(lte(s.wageRates.effectiveDate, dataPeriod.end), ctx.activeActor())),
+  const [view, rates, leave] = await Promise.all([
+    workspaceSnapshot(db, ctx, fieldKey, dataPeriod, { payroll: { secret, now } }),
+    readPayrollWageRates(db, ctx, dataPeriod.end),
     db.select({ employeeId: s.ptoRequests.employeeId, startDate: s.ptoRequests.startDate, endDate: s.ptoRequests.endDate,
       startTime: s.ptoRequests.startTime, endTime: s.ptoRequests.endTime }).from(s.ptoRequests)
       .where(and(ctx.activeActor(), eq(s.ptoRequests.status, "approved"), eq(s.ptoRequests.compensation, "paid"), isNull(s.ptoRequests.archivedAt),
         sql`${s.ptoRequests.startDate} <= ${period.end} AND ${s.ptoRequests.endDate} >= ${period.start}`)),
   ]);
-  const rates = new Map<number, WageRate[]>();
-  for (const { employeeId, role, ...rate } of rateRows) {
-    const entries = rates.get(employeeId) ?? [];
-    entries.push({ ...rate, role: role ?? "" });
-    rates.set(employeeId, entries);
-  }
   // Exclude explicitly identified retired test people from the report only.
   const employees = view.state.employees
     .filter(employee => !fixtures.has(employee.id) || employee.active || !employee.terminated)
@@ -79,16 +71,17 @@ export async function readAccountantReport(db: Database, ctx: Context, request: 
   const input = { ...dataPeriod, employees, shifts: [], events: view.state.clockEvents, adjustments: view.state.hoursAdjustments, pto: [],
     timeZone: view.basicInfo.timeZone, now, rounding: "actual", weekStart, mandatoryMealBreak: view.settings.mandatoryMealBreak,
     mealBreakAfterHours: view.settings.mealBreakAfterHours, mealBreakMinutes: view.settings.mealBreakMinutes,
-    overtimePolicy: view.settings, overtimeScope: { companyWide: true, dataPeriod } } satisfies Parameters<typeof buildTimeCards>[0];
-  const actualCards = buildTimeCards(input);
+    overtimePolicy: view.settings, overtimeScope: { companyWide: true, dataPeriod }, reviewedPay: view.reviewedPay } satisfies Parameters<typeof buildTimeCards>[0];
+  const paidCards = buildTimeCards(input);
   const provisional = new Set(view.state.clockEvents.filter(event => event.automatic && !event.assistedStatus).map(event => event.id));
-  const blockedWeeks = new Set(actualCards.filter(card => card.issues.some(issue => uncertainClockIssues.has(issue)) || card.eventIds.some(id => provisional.has(id)))
+  const blockedWeeks = new Set(paidCards.filter(card => card.issues.some(issue => uncertainClockIssues.has(issue)) || card.eventIds.some(id => provisional.has(id)))
     .map(card => `${card.employeeId}:${weekStartFor(card.date, weekStart)}`));
   const events = new Map(input.events.map(event => [event.id, event]));
   const employeeNames = new Map(employees.map(employee => [employee.id, employee.name]));
   const adjustments = new Set(input.adjustments.map(row => `${row.employeeId}:${row.date}`));
   const candidates = new Map<number, { employeeId: number; employeeName: string; date: string; recordedAt: string; scheduledAt: string; firstWeek: string; lastWeekEnd: string }>();
-  for (const card of actualCards) {
+  const effectiveDate = view.reviewedPay?.effectiveDate;
+  for (const card of paidCards) {
     const first = events.get(card.eventIds[0]);
     const scheduledAt = first?.clockDetails?.scheduledStart;
     const employeeName = employeeNames.get(card.employeeId);
@@ -97,6 +90,8 @@ export async function readAccountantReport(db: Database, ctx: Context, request: 
     const early = scheduled - start;
     if (!(early > 0 && early <= accountantEarlyWindowMs && scheduled < Date.parse(card.end))) continue;
     const date = workDate(start, input.timeZone), startDate = workDate(scheduled, input.timeZone);
+    if (effectiveDate && (startDate >= effectiveDate ||
+      (period.end >= effectiveDate && addDays(weekStartFor(startDate, weekStart), 6) >= effectiveDate))) continue;
     if (card.date !== date || date < period.start || startDate > period.end || card.eventIds.some(id => {
       const event = events.get(id);
       return !event || !!event.assistedStatus || event.automatic || event.type === "break" && Date.parse(event.at) < scheduled;
@@ -124,7 +119,7 @@ export async function readAccountantReport(db: Database, ctx: Context, request: 
   const cards: TimeCard[] = selected.length ? buildTimeCards({ ...input, events: input.events.map(event => {
     const start = scheduledStarts.get(event.id);
     return start ? { ...event, at: start } : event;
-  }) }) : actualCards;
+  }) }) : paidCards;
   const byEmployee = new Map<number, typeof cards>();
   for (const card of cards) {
     if (card.date < period.start || card.date > period.end) continue;
@@ -166,5 +161,6 @@ export async function readAccountantReport(db: Database, ctx: Context, request: 
     eventId, employeeName, date, recordedTime: workTime(recordedAt, input.timeZone, true), scheduledTime: workTime(scheduledAt, input.timeZone),
   })).sort((a, b) => a.date.localeCompare(b.date) || a.recordedTime.localeCompare(b.recordedTime) || a.employeeName.localeCompare(b.employeeName) || a.eventId - b.eventId);
   return { period, location: view.basicInfo.locationName, periodsPerYear, rows,
+    ...(effectiveDate && period.end >= effectiveDate ? { reviewedPayFrom: effectiveDate } : {}),
     ...(earlyCheckIns.length ? { earlyCheckIns } : {}), ...(selected.length ? { scheduledStartIds: selected } : {}) };
 }

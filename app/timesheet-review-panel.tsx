@@ -20,6 +20,7 @@ type Props = {
   search: string;
   grouping: Grouping;
   onOpenCard: (item: ReviewItem, button: HTMLButtonElement) => boolean;
+  onOutsideReviewSaved?: () => Promise<void>;
 };
 const endpoint = "/api/workspace/timesheet-review";
 type OutsideReviewDetails = { reason: string; early: OutsideShiftChoice | null; late: OutsideShiftChoice | null };
@@ -36,7 +37,7 @@ async function reviewRequest<T>(suffix: string, init?: RequestInit): Promise<T> 
   return result;
 }
 
-export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, canManage, roles, search, grouping, onOpenCard }: Props) {
+export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, canManage, roles, search, grouping, onOpenCard, onOutsideReviewSaved }: Props) {
   const [data, setData] = useState<TimesheetReview>();
   const [view, setView] = useState<View>("needs-review");
   const [expanded, setExpanded] = useState(false);
@@ -120,6 +121,7 @@ export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, ca
       setStatus(action === "review_outside_shift" ? "Outside-shift review saved." : action === "no_show" ? "No-show reason saved."
         : `${result.count} time ${noun} ${action === "approve" ? "approved" : "marked reviewed"}.`);
       setSelection({}); setReasonTarget(""); setOutsideTarget("");
+      if (action === "review_outside_shift") void onOutsideReviewSaved?.().catch(() => setSaveError("Review saved. Reload Timesheets to see the latest paid hours."));
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Review could not be saved.");
     } finally {

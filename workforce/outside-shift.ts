@@ -1,6 +1,11 @@
 import type { TimesheetEvent } from "../app/timesheets-model";
 
 export type PaidBounds = { paidStart: string; paidEnd: string };
+export type ReviewedPay = {
+  effectiveDate: string;
+  byClockIn: Record<number, PaidBounds>;
+  classifications?: Record<string, { regular: number | null; ot: number | null; doubleOt: number | null }>;
+};
 export type OutsideShift = {
   scheduledStart: string; scheduledEnd: string;
   earlyMs: number; lateMs: number; earlyWorkReported: boolean;

@@ -11,11 +11,13 @@ import { decryptSsn } from "./private";
 import { timeCardNotes } from "./timecard-notes";
 import { currentRawPunch, projectClockEvents, timestamp } from "./clock-projection";
 import { clockRoleScope } from "./clock-photos";
+import { readPayrollWageRates, readReviewedPay } from "./reviewed-pay";
+import { buildTimeCards, weekStartFor } from "../app/timesheets-model";
 const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 import { workspacePeriod, offsetDate } from "./period";
 import type { WorkspacePeriod } from "./period";
 export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: string, period: WorkspacePeriod = workspacePeriod(),
-  { attendanceLinks = false }: { attendanceLinks?: boolean } = {}): Promise<WorkspaceData> {
+  { attendanceLinks = false, payroll }: { attendanceLinks?: boolean; payroll?: { secret: string; now: number; dashboard?: boolean } } = {}): Promise<WorkspaceData> {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   period = workspacePeriod(period);
   const dates = (column: SQLWrapper) => sql`${column} >= ${period.start} AND ${column} <= ${period.end}`;
@@ -188,5 +190,26 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
     const account = accounts.find(a => a.id === link.accountId);
     return account?.level === "manager" ? [{ accountId: account.id, departmentId: link.departmentId, name: account.name, disabled: Boolean(account.disabledAt), setupPending: !account.loginEnabled }] : [];
   });
-  return { exchangeRequests: exchangeRequestRows, openRequests: openRequestRows, openSchedule: projectOpenSchedule(openRows, openDraftRows, p["schedule.read"] ? roles.filter(role => !role.archived).map(role => ({ id: role.id, name: role.name, departmentId: role.departmentId })) : [], p["schedule.manage"]), departmentManagers, period, scheduleEstimateScopeComplete: ctx.allDepartments, revision: revision[0]?.revision ?? 0, state, settings, basicInfo, timesheetSchedule, timesheetLeave, teamPeriod: { payPeriod: teamConfig[0]?.payPeriod ?? "weekly", anchorDate: teamConfig[0]?.anchorDate ?? "2026-11-02" }, primaryOwnerEmployeeId: owner?.employeeId ?? null, permissions: p, employeeVersions: Object.fromEntries(employees.map(e => [e.id, e.version])), opened: { [draftKey]: receipts.filter(row => row.openedAt).map(row => row.sourceKey) }, dismissed: { [draftKey]: receipts.filter(row => row.dismissedAt).map(row => row.sourceKey) } };
+  const snapshotRevision = revision[0]?.revision ?? 0;
+  const effectiveDate = settingsRows[0]?.reviewedPayEffectiveDate, activatedAt = settingsRows[0]?.reviewedPayActivatedAt;
+  const reviewedPay = payroll && p["timesheets.read"] && effectiveDate && activatedAt
+    ? await readReviewedPay(db, ctx, { events: state.clockEvents, timeZone: basicInfo.timeZone, period,
+      policy: { effectiveDate, activatedAt }, secret: payroll.secret, revision: snapshotRevision })
+    : undefined;
+  // A company-wide timesheet reader can see overtime classifications without
+  // receiving the wage rates or salary terms used to calculate them.
+  if (reviewedPay && payroll?.dashboard && ctx.allDepartments && !p["wages.read"] && period.end >= reviewedPay.effectiveDate) {
+    const rates = await readPayrollWageRates(db, ctx, period.end);
+    const firstWeek = weekStartFor(reviewedPay.effectiveDate, settings.workWeekStart);
+    const cards = buildTimeCards({ start: period.start < firstWeek ? firstWeek : period.start, end: period.end,
+      employees: state.employees.map(employee => ({ ...employee, wageRates: rates.get(employee.id) ?? [] })),
+      events: state.clockEvents, adjustments: state.hoursAdjustments, shifts: [], pto: [],
+      now: payroll.now, timeZone: basicInfo.timeZone, weekStart: settings.workWeekStart, rounding: "actual", reviewedPay,
+      mandatoryMealBreak: settings.mandatoryMealBreak, mealBreakAfterHours: settings.mealBreakAfterHours,
+      overtimePolicy: settings, overtimeScope: { companyWide: true, dataPeriod: period },
+    });
+    reviewedPay.classifications = Object.fromEntries(cards.filter(card => card.date >= reviewedPay.effectiveDate)
+      .map(({ id, metrics: { regular, ot, doubleOt } }) => [id, { regular, ot, doubleOt }]));
+  }
+  return { exchangeRequests: exchangeRequestRows, openRequests: openRequestRows, openSchedule: projectOpenSchedule(openRows, openDraftRows, p["schedule.read"] ? roles.filter(role => !role.archived).map(role => ({ id: role.id, name: role.name, departmentId: role.departmentId })) : [], p["schedule.manage"]), departmentManagers, period, scheduleEstimateScopeComplete: ctx.allDepartments, revision: snapshotRevision, state, settings, basicInfo, timesheetSchedule, timesheetLeave, ...(reviewedPay ? { reviewedPay } : {}), teamPeriod: { payPeriod: teamConfig[0]?.payPeriod ?? "weekly", anchorDate: teamConfig[0]?.anchorDate ?? "2026-11-02" }, primaryOwnerEmployeeId: owner?.employeeId ?? null, permissions: p, employeeVersions: Object.fromEntries(employees.map(e => [e.id, e.version])), opened: { [draftKey]: receipts.filter(row => row.openedAt).map(row => row.sourceKey) }, dismissed: { [draftKey]: receipts.filter(row => row.dismissedAt).map(row => row.sourceKey) } };
 }

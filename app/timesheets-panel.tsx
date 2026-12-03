@@ -19,6 +19,7 @@ import type { BreakPremiumPolicy, ColumnId, Rounding, TimeCard, TimeCardDraft, T
 import type { HolidayPolicy, OvertimePolicy } from "./schedule-enforcement";
 import type { WorkweekScope } from "./timesheets-overtime";
 import { timeCardNotes } from "../workforce/timecard-notes";
+import type { ReviewedPay } from "../workforce/outside-shift";
 import type { ReviewItem } from "../workforce/timesheet-review-types";
 import { TimesheetReviewPanel } from "./timesheet-review-panel";
 import { timesheetCardKey } from "../workforce/timesheet-lock-types";
@@ -39,6 +40,8 @@ type Props = {
   canLockOwnCard?: boolean;
   onLocksSaved?: () => Promise<void>;
   payCalendar?: PayCalendar;
+  reviewedPay?: ReviewedPay;
+  onOutsideReviewSaved?: () => Promise<void>;
   employees: TimesheetEmployee[]; events: TimesheetEvent[]; shifts: TimesheetShift[]; adjustments: TimesheetAdjustment[]; pto: TimesheetPto[];
   departments: { id: number; name: string; roles: string[] }[]; history: TimeCardEdit[]; today: string; now: number;
   manager: boolean; canEdit?: boolean; canExport?: boolean; canManagePayrollIds?: boolean; onEditingChange?: (editing: boolean) => void; activeEmployeeId: number; weekStart: number; rounding: Rounding; roundingControl: ReactNode;
@@ -146,6 +149,9 @@ export function TimesheetsPanel(props: Props) {
   const cards = useMemo(() => buildTimeCards({ ...props, employees: props.employees.filter(employee => props.manager || employee.id === props.activeEmployeeId), start, end,
     schedulePreview: scheduleDisplay ? { shifts: props.publishedSchedule ?? [], minutes: props.scheduleRoundingMinutes ?? 15 } : undefined,
   }), [props, start, end, scheduleDisplay]);
+  const reviewedPayFrom = props.reviewedPay && end >= props.reviewedPay.effectiveDate ? props.reviewedPay.effectiveDate : undefined;
+  const editedPay = draft?.eventIds.length ? cards.find(card => card.eventIds[0] === draft.eventIds[0] && card.paidBounds) : undefined;
+  const reviewedWindow = editedPay?.paidBounds ? `${clockLabel(editedPay.paidBounds.paidStart, props.timeZone)}–${clockLabel(editedPay.paidBounds.paidEnd, props.timeZone)}` : undefined;
   const members = props.employees.filter(employee => (props.manager || employee.id === props.activeEmployeeId) && (!employee.terminated || !employee.terminationDate || start <= retainedThrough(employee.terminationDate, props.weekStart, payCalendar.payPeriod, payCalendar.anchorDate) || cards.some(card => card.employeeId === employee.id)));
   const memberById = new Map(members.map(member => [member.id, member]));
   const visibleCards = cards.filter(card => (!roles.length || roles.includes(card.role)) && (memberById.get(card.employeeId)?.name.toLowerCase().includes(search.toLowerCase())));
@@ -387,7 +393,7 @@ export function TimesheetsPanel(props: Props) {
         </div>;
   if (summary) return <TimesheetsSummary
     employees={members.filter(member => visibleCards.some(card => card.employeeId === member.id) || (showEmpty && (!roles.length || roles.includes(member.role)) && member.name.toLowerCase().includes(search.toLowerCase())))}
-    canExport={canExport} showBreakPremiums={showBreakPremiums} showHoliday={showHoliday} cards={visibleCards} dateControl={dateControl} start={start} end={end}
+    canExport={canExport} showBreakPremiums={showBreakPremiums} showHoliday={showHoliday} cards={visibleCards} dateControl={dateControl} start={start} end={end} reviewedPayFrom={reviewedPayFrom}
     rounding={props.rounding} clockDisplay={preference.clock} hoursDisplay={preference.hours} displayControl={displayControls} accountantExport={accountantExport} filtered={Boolean(roles.length || search)}
     onBack={() => { setSummary(false); setMenu(null); props.onSummaryChange?.(false); setTimeout(() => triggerRef.current?.focus(), 0); }}
     onEditingChange={onEditingChange}
@@ -428,7 +434,7 @@ export function TimesheetsPanel(props: Props) {
     </div> : null}
     {managedReview && props.workspaceRevision !== undefined ? <TimesheetReviewPanel key={`${start}:${end}`} start={start} end={end}
       timeZone={props.timeZone} daily={period === "day"} revision={props.workspaceRevision} canManage={canEdit} search={search}
-      grouping={groupBy} roles={roles} onOpenCard={openReviewItem} /> : null}
+      grouping={groupBy} roles={roles} onOpenCard={openReviewItem} onOutsideReviewSaved={props.onOutsideReviewSaved} /> : null}
     {period === "day" ? <TimesheetsDay rows={dayRows} groups={dayGroups} date={day} now={props.now} manager={canAdd} timeZone={props.timeZone} clockDisplay={preference.clock} hoursDisplay={preference.hours} onOpenCard={openDayCard} onAdd={newCard} lockControl={lockCardControl} groupLockControl={lockGroupControl} /> : <>
     {!managedReview ? <>
     <div className="ts-review-bar"><button type="button" aria-expanded={reviewExpanded} aria-controls={reviewId} onClick={() => setReviewExpanded(value => !value)}><Chevron up={reviewExpanded} />Needs review<span className={needsReview ? "ts-review-count" : "ts-review-count is-clear"}>{needsReview}</span></button>{roles.length || search ? <span className="ts-filter-caption">Filtered results</span> : null}{showRoundedClock && !scheduleDisplay ? <span className="ts-rounding-caption">{props.rounding}-minute clock preview</span> : null}</div>
@@ -443,7 +449,7 @@ export function TimesheetsPanel(props: Props) {
     })}{props.manager && props.onAddTeamMember ? <tbody className="ts-add-member-row"><tr><td colSpan={activeColumns.length + 2}><button type="button" onClick={props.onAddTeamMember}><span aria-hidden="true">＋</span>Add team member</button></td></tr></tbody> : null}</table>{!orderedGroups.length ? <div className="ts-empty-state"><CalendarIcon /><h3>No time cards in this period</h3><p>{roles.length || search ? "Try clearing the filters or choosing another date range." : "Choose another period, show team members without hours, or add a time card."}</p><button type="button" className="ts-text-button" onClick={() => { setShowEmpty(true); setReviewExpanded(false); setRoles([]); setSearch(""); }}>Show all team members</button></div> : null}</div></>}
 
     <table className="ts-print-summary"><caption>Timesheet summary · {dateLabel(start, true)} – {dateLabel(end, true)}</caption><thead><tr><th>Team member</th>{printMetrics.map(id => <th key={id}>{columnTitle(id)}</th>)}</tr></thead><tbody>{members.filter(member => visibleCards.some(card => card.employeeId === member.id)).map(member => { const total = totalMetrics(visibleCards.filter(card => card.employeeId === member.id)); return <tr key={member.id}><th>{member.name}</th>{printMetrics.map(id => <td key={id}>{metricLabel(id, total[metricKey(id)])}</td>)}</tr>; })}</tbody></table>
-    <div className="ts-table-footnote">{showHoliday ? <p>Holiday pay shows worked hours already included in regular or overtime totals. The estimated holiday premium is shown separately from estimated wages.</p> : null}{scheduleDisplay ? <p>{schedulePreviewNote}</p> : showRoundedClock ? <p>Rounded hours compare closed time cards. Payroll estimates use the recorded times.</p> : null}{props.breakPremiumPolicy && <p>{showBreakPremiums ? "Break premium estimates use recorded hourly wages. Review other regular-rate compensation before payroll." : "Company-wide Timesheets combines each employee’s work across departments to calculate premiums."}</p>}{period === "day" ? "Total spans clock-in to clock-out. Meal breaks are shown separately." : preference.hours === "decimal" ? "Hours shown in decimals · Wage and overtime estimates" : "Hours and minutes · Wage and overtime estimates"} <button type="button" onClick={event => openDialog("help", event.currentTarget)} aria-label="About timesheet estimates">ⓘ</button></div>
+    <div className="ts-table-footnote">{showHoliday ? <p>Holiday pay shows worked hours already included in regular or overtime totals. The estimated holiday premium is shown separately from estimated wages.</p> : null}{scheduleDisplay ? <p>{schedulePreviewNote}</p> : showRoundedClock ? <p>Rounded hours compare closed time cards.</p> : null}{reviewedPayFrom ? <p>Paid hours use approved outside-shift reviews from {dateLabel(reviewedPayFrom, true)}. Break premiums are shown separately.</p> : null}{props.breakPremiumPolicy && <p>{showBreakPremiums ? "Break premium estimates use recorded hourly wages. Review other regular-rate compensation before payroll." : "Company-wide Timesheets combines each employee’s work across departments to calculate premiums."}</p>}{period === "day" ? "The time card shows recorded clock times and meals." : preference.hours === "decimal" ? "Hours shown in decimals · Wage and overtime estimates" : "Hours and minutes · Wage and overtime estimates"} <button type="button" onClick={event => openDialog("help", event.currentTarget)} aria-label="About timesheet estimates">ⓘ</button></div>
     {period === "period" ? <div className="ts-totals-ribbon" tabIndex={0} role="region" aria-label="Timesheet totals ribbon" ref={totalsScrollRef} onScroll={event => syncLedgerScroll(event.currentTarget, ledgerScrollRef.current)}><table className="ts-table ts-period-ledger ts-totals-table" style={{ minWidth: ledgerMinWidth }} aria-label="Combined timesheet totals">{ledgerColumns}<tbody><tr><th scope="row">{roles.length || search ? "Filtered totals" : "Totals"}</th>{activeColumns.map(id => <td key={id} data-column={id} aria-label={`${columnTitle(id)}: ${id === "role" ? `${roleAssignments} roles` : id === "card" ? `${cardCount(visibleCards)} time cards` : id === "issues" || id === "wage" ? "" : metricLabel(id, totals[metricKey(id)])}`}>{id === "role" ? <span title="Role assignments on worked time cards">{roleAssignments} {roleAssignments === 1 ? "Role" : "Roles"}</span> : id === "card" ? `${cardCount(visibleCards)} ${cardCount(visibleCards) === 1 ? "Time Card" : "Time Cards"}` : id === "issues" || id === "wage" ? null : metricLabel(id, totals[metricKey(id)])}</td>)}<td /></tr></tbody></table></div> : null}
     {(dialog || draft) ? <div className="ts-modal-backdrop"><div className={draft && !confirmDelete ? "ts-modal ts-card-modal" : "ts-modal"} role="dialog" aria-modal="true" aria-labelledby="ts-dialog-title" ref={modalRef}>{!draft ? <div className="ts-modal-heading"><div><p>{dateLabel(start, true)}{end !== start ? ` – ${dateLabel(end, true)}` : ""}</p><h2 id="ts-dialog-title">{dialog === "history" ? "Time card edit history" : dialog === "card" ? "Time card details" : "About Timesheets"}</h2></div><button type="button" onClick={closeDialog} aria-label="Close timesheet dialog">×</button></div> : null}
       {draft && confirmDelete ? <div className="ts-help ts-card-delete-confirmation">
@@ -467,6 +473,7 @@ export function TimesheetsPanel(props: Props) {
         locked={draftLocked}
         lockHistory={draftKey ? lockHistory.filter(entry => entry.targetKey === draftKey) : []}
         notes={timeCardNotes(draftEvents)}
+        reviewedWindow={reviewedWindow}
         photoEventId={deleteStart?.photoEventId}
         confirmBreakRecord={Boolean(props.breakPremiumPolicy)}
         history={draft.eventIds.length ? props.history.filter(edit => edit.employeeId === draft.employeeId && (edit.cardId !== undefined ? edit.cardId === draft.cardId : edit.date === draft.date)) : []}
@@ -481,6 +488,7 @@ export function TimesheetsPanel(props: Props) {
           closeDialog();
         } : undefined}
       /> : dialog === "card" && inspectingCard ? <div className="ts-help"><h3>{dateLabel(inspectingCard.date)} · {inspectingCard.role}</h3><p>{scheduleDisplay ? "Recorded time · " : ""}{plainCell(inspectingCard, "card", "actual")}</p><div className="ts-summary-metrics"><div><span>Actual hours</span><strong>{metricLabel("actual", inspectingCard.metrics.actual)}</strong></div><div><span>Meal breaks</span><strong>{metricLabel("breaks", inspectingCard.metrics.breaks)}</strong></div><div><span>Paid hours</span><strong>{metricLabel("paid", inspectingCard.metrics.paid)}</strong></div></div>{inspectingCard.issues.map(issue => <p key={issue}>{issue}</p>)}{inspectingCard.notes.map((note, index) => <p key={index}>{note}</p>)}
+        {inspectingCard.paidBounds ? <p>Reviewed work window {clockLabel(inspectingCard.paidBounds.paidStart, props.timeZone)}–{clockLabel(inspectingCard.paidBounds.paidEnd, props.timeZone)}</p> : null}
         {inspectingCard.photoEventId ? <ClockInPhoto key={inspectingCard.photoEventId} eventId={inspectingCard.photoEventId} /> : null}
         {cardIsLocked(inspectingCard) ? <p>{periodContainsCard(inspectingCard) ? "This pay period is locked. Unlock the pay period to edit this card." : "This time card is locked. Unlock it to edit."}</p> : null}
         {lockHistory.some(entry => entry.targetKey === lockKey(inspectingCard)) ? <details><summary>Lock history</summary>{lockHistory.filter(entry => entry.targetKey === lockKey(inspectingCard)).map(entry => <article key={entry.id}><LockHistoryEntry entry={entry} /></article>)}</details> : null}

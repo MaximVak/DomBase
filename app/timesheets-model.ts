@@ -3,7 +3,7 @@ import { defaultOvertimePolicy } from "./schedule-enforcement";
 import type { HolidayPolicy, OvertimePolicy } from "./schedule-enforcement";
 import { priceWorkweek } from "./timesheets-overtime";
 import type { WorkweekScope } from "./timesheets-overtime";
-import type { PaidBounds } from "../workforce/outside-shift";
+import type { PaidBounds, ReviewedPay } from "../workforce/outside-shift";
 import type { WageRate } from "../team/rules";
 import { scheduledPaidMinutes } from "./schedule-estimates";
 import { inspectBreaks, requiredBreaks } from "../kiosk/break-rules";
@@ -44,6 +44,7 @@ export type TimeCard = {
   issues: string[]; notes: string[]; adjustment: number; metrics: Record<string, number | null>;
   wageLabel?: string;
   photoEventId?: number;
+  paidBounds?: PaidBounds;
 };
 const HOUR = 3600000;
 export type BreakPremiumPolicy = { mealLimit: number; restLimit: number; companyWide: boolean; dataPeriod?: { start: string; end: string } };
@@ -111,6 +112,7 @@ export function buildTimeCards(input: {
   overtimePolicy?: OvertimePolicy; overtimeScope?: WorkweekScope; holidayPolicy?: HolidayPolicy;
   schedulePreview?: { shifts: PublishedTimesheetShift[]; minutes: HoursRoundingMinutes };
   reviewedPaidTime?: ReadonlyMap<number, PaidBounds>;
+  reviewedPay?: ReviewedPay;
 }): TimeCard[] {
   const output: TimeCard[] = [];
   const holidayPolicy = input.holidayPolicy?.holidayPayEnabled ? input.holidayPolicy : undefined;
@@ -119,6 +121,7 @@ export function buildTimeCards(input: {
   const contextEnd = addDays(weekStartFor(input.end, input.weekStart), 6);
   const clockDate = (value: number) => workDate(value, input.timeZone);
   const stamp = (date: string, time = "00:00") => workTimestamp(date, time, input.timeZone);
+  const effectiveDate = input.reviewedPay?.effectiveDate;
   for (const employee of input.employees) {
     const cards: TimeCard[] = [];
     const uncertainCards = new Set<TimeCard>();
@@ -156,7 +159,9 @@ export function buildTimeCards(input: {
       const california = session.some(event => event.clockDetails?.california || event.clockDetails?.breakKind);
       const unconfirmedClock = !closed || session.some(event => event.assistedStatus === "pending"
         || (event.automatic && !event.assistedStatus));
-      const paid = !unconfirmedClock && !unconfirmedBreak ? input.reviewedPaidTime?.get(session[0].id) : undefined;
+      const first = session[0];
+      const chosen = effectiveDate && clockDate(start) >= effectiveDate ? input.reviewedPay?.byClockIn[first.id] : undefined;
+      const paid = !unconfirmedClock && !unconfirmedBreak ? chosen ?? input.reviewedPaidTime?.get(first.id) : undefined;
       const paidStart = paid ? Date.parse(paid.paidStart) : start;
       const paidEnd = paid ? Date.parse(paid.paidEnd) : end;
       // Neighboring sessions divide the gap so a preview cannot overlap them.
@@ -179,7 +184,11 @@ export function buildTimeCards(input: {
         if (paid && paidStart >= start && paidEnd <= end && paidStart <= paidEnd) {
           const unpaid = breaks.reduce((total, item) => total + overlap(
             Math.max(item.start, paidStart), Math.min(item.end, paidEnd), dayStart, dayEnd), 0);
-          reviewedWork.set(card, Math.max(0, overlap(paidStart, paidEnd, dayStart, dayEnd) - unpaid) / HOUR);
+          const paidRestOutside = rests.reduce((total, item) => total
+            + overlap(Math.max(item.start, start), Math.min(item.end, paidStart), dayStart, dayEnd)
+            + overlap(Math.max(item.start, paidEnd), Math.min(item.end, end), dayStart, dayEnd), 0);
+          reviewedWork.set(card, (Math.max(0, overlap(paidStart, paidEnd, dayStart, dayEnd) - unpaid) + paidRestOutside) / HOUR);
+          if (chosen) card.paidBounds = chosen;
         }
         if (roundedStart !== undefined) card.roundedStart = new Date(roundedStart).toISOString();
         if (roundedStart !== undefined && roundedEnd !== undefined) {
@@ -316,7 +325,9 @@ export function buildTimeCards(input: {
         remaining -= actual;
         payableRemaining -= paid;
         card.metrics.actual = actual;
-        card.metrics.paid = paid + (card.metrics.pto ?? 0) + premiumHours(card);
+        // Accountant hours cover work and paid leave. Break premiums stay in
+        // their separate fields and wage estimates after the cutover.
+        card.metrics.paid = paid + (card.metrics.pto ?? 0) + (effectiveDate && date >= effectiveDate ? 0 : premiumHours(card));
         card.metrics.variance = actual - (card.metrics.scheduled ?? 0);
         card.metrics.split = index === 0 ? Math.max(0, day.filter(other => other.start).length - 1) : 0;
         const rate = employee.wageRates ? cardWageRate(employee.wageRates, card) ?? null : undefined;
@@ -334,7 +345,24 @@ export function buildTimeCards(input: {
       weeks.set(week, group);
     }
     for (const [week, rows] of weeks) {
-      priceWorkweek(rows, week, input.overtimePolicy ?? defaultOvertimePolicy, input.overtimeScope ?? input.breakPremiumPolicy);
+      const policy = input.overtimePolicy ?? defaultOvertimePolicy;
+      const scope = input.overtimeScope ?? input.breakPremiumPolicy;
+      // Keep the original workweek pricing for the days already past at
+      // rollout. Active dates still use the preceding recorded hours when
+      // deciding the weekly overtime threshold.
+      const historical = effectiveDate && rows.some(({ card }) => card.date < effectiveDate) &&
+        rows.some(({ card, hours }) => hours !== card.metrics.actual)
+        ? rows.map(row => ({ ...row, hours: row.card.metrics.actual ?? 0, card: { ...row.card,
+          metrics: { ...row.card.metrics }, notes: [...row.card.notes], issues: [...row.card.issues] } })) : [];
+      if (historical.length) priceWorkweek(historical, week, policy, scope);
+      priceWorkweek(rows, week, policy, scope);
+      for (const [index, { card }] of historical.entries()) {
+        if (effectiveDate && card.date < effectiveDate) Object.assign(rows[index].card, card);
+      }
+      for (const { card } of rows) {
+        const classification = input.reviewedPay?.classifications?.[card.id];
+        if (classification) Object.assign(card.metrics, classification);
+      }
     }
     output.push(...cards.filter(card => card.date >= input.start && card.date <= input.end));
   }

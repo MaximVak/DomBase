@@ -3,7 +3,7 @@ import type { HoursRoundingMinutes, PublishedTimesheetShift } from "../workforce
 export type ClockDisplay = "actual" | "schedule";
 export type HoursDisplay = "decimal" | "minutes";
 export const schedulePreviewLabel = "Schedule-rounded hours (preview)";
-export const schedulePreviewNote = "Nearby punches can align to their published shift. The preview covers closed, confirmed cards. Wages, overtime, and break checks use recorded time.";
+export const schedulePreviewNote = "Nearby clock times can align to their published shift in this preview of closed, confirmed cards.";
 
 export function displayMetricKey(column: string, clock: ClockDisplay) {
   return column === "roundedHours" && clock === "schedule" ? "scheduleHours" : column;

@@ -24,6 +24,7 @@ export type AccountantReport = {
   location: string;
   periodsPerYear: number | null;
   rows: AccountantRow[];
+  reviewedPayFrom?: string;
   earlyCheckIns?: EarlyCheckIn[];
   scheduledStartIds?: number[];
 };

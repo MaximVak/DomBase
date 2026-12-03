@@ -21,6 +21,7 @@ type Props = {
   lockHistory?: LockEvent[];
   locked?: boolean;
   notes?: TimeCardNote[];
+  reviewedWindow?: string;
   photoEventId?: number;
   today: string;
   now: number;
@@ -89,6 +90,7 @@ export function TimeCardEditor(props: Props) {
           <SectionIcon name="clock" />
           <div className="ts-card-section-content">
             <h3 id="ts-card-worked-title">Worked ({duration(preview.workedMinutes)})</h3>
+            {props.reviewedWindow ? <p>Saved reviewed work window {props.reviewedWindow}. A time correction can require a new review.</p> : null}
             <div className="ts-card-clock-fields">
               <label>Clocked in<input type="time" step={0.001} required value={draft.start} onInput={event => onChange({ ...draft, start: event.currentTarget.value })} /></label>
               <span aria-hidden="true">–</span>

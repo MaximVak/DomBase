@@ -84,7 +84,7 @@ export function createWorkforceService(db: Database, access: ReturnType<typeof c
       }
       if (action === "accountant-export") {
         if (request.method !== "GET" && request.method !== "POST") return json({ error: "Method not allowed." }, 405, { Allow: "GET, POST" });
-        return json(await readAccountantReport(db, ctx, request, options.fieldKey, now(), options.stagingAccountantFixtureIds));
+        return json(await readAccountantReport(db, ctx, request, options.fieldKey, options.secret, now(), options.stagingAccountantFixtureIds));
       }
       if (action === "reports-overview" || action === "reports-hours" || action === "reports-attendance" || action === "reports-labor") {
         if (request.method !== "GET") return json({ error: "Method not allowed." }, 405, { Allow: "GET" });
@@ -140,7 +140,11 @@ export function createWorkforceService(db: Database, access: ReturnType<typeof c
       }
       if (action === "frequent-shifts" && request.method === "GET") return json(await frequentShifts(db, ctx, url));
       if (action === "state" && request.method === "GET") {
-        const [view, notificationFlags] = await Promise.all([workspaceSnapshot(db, ctx, options.fieldKey, requestPeriod(url, now())), dashboardNotificationFlags(db, ctx.account.id)]);
+        const at = now();
+        const [view, notificationFlags] = await Promise.all([
+          workspaceSnapshot(db, ctx, options.fieldKey, requestPeriod(url, at), { payroll: { secret: options.secret, now: at, dashboard: true } }),
+          dashboardNotificationFlags(db, ctx.account.id),
+        ]);
         return json({ ...view, notificationFlags, scheduleDelivery: { emailConfigured: !!options.emailEnabled, smsConfigured: !!options.smsEnabled } });
       }
       if (action === "maintenance" && request.method === "POST") {

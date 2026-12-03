@@ -17,7 +17,7 @@ async function loadReport(scheduledStartIds: number[] = [], signal?: AbortSignal
   if (response.status === 401) window.location.replace("/login");
   const payload = await response.json();
   if (response.status === 401 || response.status === 403) throw new ReportAccessError(payload.error || "You do not have accountant export access.");
-  if (response.status === 409) throw new ReportChangedError(payload.error || "Timesheets changed. Review the recorded report and choose again.");
+  if (response.status === 409) throw new ReportChangedError(payload.error || "Timesheets changed. Reload the report and review the latest hours.");
   if (!response.ok) throw new Error(payload.error || "Could not prepare the accountant report.");
   return payload;
 }
@@ -88,7 +88,7 @@ export function AccountantExportScreen() {
     setPending(true); setError(""); setStatus("");
     try {
       setReport(await loadReport(selectedStarts));
-      setStatus(selectedStarts.length ? "Scheduled starts applied to the report preview." : "Showing recorded clock-in times.");
+      setStatus(selectedStarts.length ? "Scheduled starts applied to the report preview." : "Standard report restored.");
     } catch (reason) {
       handleReportError(reason, "Could not update the report preview.");
     } finally {
@@ -158,9 +158,10 @@ export function AccountantExportScreen() {
           {invalid ? <p className="accountant-alert" role="alert">Enter weekly hours from 0 to 168 for each salaried employee.</p> : null}</> : null}
       </section> : null}
       <p className="accountant-description">Company-wide hours for the selected dates. Total hours add regular, overtime, double time, and approved paid PTO.</p>
+      {report.reviewedPayFrom ? <p className="accountant-description">Paid hours use approved outside-shift reviews from {report.reviewedPayFrom}.</p> : null}
       {appliedStarts.length ? <p className="accountant-description">Scheduled starts used for {appliedStarts.length} confirmed off-duty early {appliedStarts.length === 1 ? "check-in" : "check-ins"}.</p> : null}
       {report.periodsPerYear === null ? <p className="accountant-description accountant-screen-only">Salaried reference hours are available for a full company pay period.</p> : null}
-      {withReference ? <p className="accountant-description">Salaried reference hours are separate from the recorded totals.</p> : null}
+      {withReference ? <p className="accountant-description">Salaried reference hours are separate from the report totals.</p> : null}
       {missingId || reviewCount ? <ul className="accountant-warnings">
         {missingId ? <li>{missingId} {missingId === 1 ? "employee is" : "employees are"} missing a Payroll ID.</li> : null}
         {reviewCount ? <li>{reviewCount} {reviewCount === 1 ? "row has" : "rows have"} hours that need review. Check the affected time cards or pay classifications before processing those rows.</li> : null}
