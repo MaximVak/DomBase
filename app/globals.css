@@ -10577,7 +10577,7 @@ button[aria-label^="Remove"]:focus-visible,
 .ts-assistant-item-actions label { display: flex; align-items: center; align-self: center; gap: 6px; font-size: .83rem; }
 .ts-assistant-reason { grid-column: 1 / -1; display: grid; gap: 10px; max-width: 32rem; }
 .ts-assistant-reason label { display: grid; gap: 4px; }
-.ts-assistant-reason :is(select, textarea) { font: inherit; border: 1px solid #afc3d8; padding: 8px; border-radius: 6px; width: 100%; }
+.ts-assistant-reason :is(select, textarea, input) { font: inherit; border: 1px solid #afc3d8; padding: 8px; border-radius: 6px; width: 100%; }
 .ts-assistant-reason textarea { min-height: 64px; resize: vertical; }
 .ts-assistant-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ts-day-ledger .ts-day-group th { background: #edf2f8; padding-block: 10px; }

@@ -3,6 +3,7 @@ import { defaultOvertimePolicy } from "./schedule-enforcement";
 import type { HolidayPolicy, OvertimePolicy } from "./schedule-enforcement";
 import { priceWorkweek } from "./timesheets-overtime";
 import type { WorkweekScope } from "./timesheets-overtime";
+import type { PaidBounds } from "../workforce/outside-shift";
 import type { WageRate } from "../team/rules";
 import { scheduledPaidMinutes } from "./schedule-estimates";
 import { inspectBreaks, requiredBreaks } from "../kiosk/break-rules";
@@ -109,6 +110,7 @@ export function buildTimeCards(input: {
   workedOnly?: boolean;
   overtimePolicy?: OvertimePolicy; overtimeScope?: WorkweekScope; holidayPolicy?: HolidayPolicy;
   schedulePreview?: { shifts: PublishedTimesheetShift[]; minutes: HoursRoundingMinutes };
+  reviewedPaidTime?: ReadonlyMap<number, PaidBounds>;
 }): TimeCard[] {
   const output: TimeCard[] = [];
   const holidayPolicy = input.holidayPolicy?.holidayPayEnabled ? input.holidayPolicy : undefined;
@@ -121,6 +123,7 @@ export function buildTimeCards(input: {
     const cards: TimeCard[] = [];
     const uncertainCards = new Set<TimeCard>();
     const confirmedCards = new Set<TimeCard>();
+    const reviewedWork = new Map<TimeCard, number>();
     const events = input.events.filter(event => event.employeeId === employee.id).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id);
     const preview = input.schedulePreview;
     const publishedShifts = preview ? scheduleShiftBounds(preview.shifts.filter(shift => shift.employeeId === employee.id), stamp, date => addDays(date, 1)) : [];
@@ -153,6 +156,9 @@ export function buildTimeCards(input: {
       const california = session.some(event => event.clockDetails?.california || event.clockDetails?.breakKind);
       const unconfirmedClock = !closed || session.some(event => event.assistedStatus === "pending"
         || (event.automatic && !event.assistedStatus));
+      const paid = !unconfirmedClock && !unconfirmedBreak ? input.reviewedPaidTime?.get(session[0].id) : undefined;
+      const paidStart = paid ? Date.parse(paid.paidStart) : start;
+      const paidEnd = paid ? Date.parse(paid.paidEnd) : end;
       // Neighboring sessions divide the gap so a preview cannot overlap them.
       const projected = preview && !unconfirmedClock && !unconfirmedBreak && end > start ? scheduleClockPreview(publishedShifts,
         { start, end, shiftId: session[0].shiftId, role: session[0].role }, preview.minutes, clockDate, {
@@ -170,6 +176,11 @@ export function buildTimeCards(input: {
         const card: TimeCard = { id: `clock-${session[0].id}-${date}`, employeeId: employee.id, date, role: session[0].role || shift?.role || employee.role || "Unassigned", start: session[0].at, end: closed ? session[session.length - 1].at : undefined, eventIds: session.map(event => event.id), issues: [], notes: timeCardNotes(session).map(note => note.text), adjustment: 0, metrics: metrics() };
         card.photoEventId = session[0].photoEventId;
         card.metrics.actual = Math.max(0, elapsed - breakMs) / HOUR;
+        if (paid && paidStart >= start && paidEnd <= end && paidStart <= paidEnd) {
+          const unpaid = breaks.reduce((total, item) => total + overlap(
+            Math.max(item.start, paidStart), Math.min(item.end, paidEnd), dayStart, dayEnd), 0);
+          reviewedWork.set(card, Math.max(0, overlap(paidStart, paidEnd, dayStart, dayEnd) - unpaid) / HOUR);
+        }
         if (roundedStart !== undefined) card.roundedStart = new Date(roundedStart).toISOString();
         if (roundedStart !== undefined && roundedEnd !== undefined) {
           card.roundedEnd = new Date(roundedEnd).toISOString();
@@ -291,28 +302,34 @@ export function buildTimeCards(input: {
     for (const [date, day] of byWorkDate) {
       const adjustment = day.reduce((sum, card) => sum + card.adjustment, 0);
       let remaining = Math.max(0, day.reduce((sum, card) => sum + (card.metrics.actual ?? 0), 0) + adjustment);
+      const payableHours = (card: TimeCard) => reviewedWork.get(card) ?? card.metrics.actual ?? 0;
+      let payableRemaining = Math.max(0, day.reduce((sum, card) => sum + payableHours(card), 0) + adjustment);
       const week = weekStartFor(date, input.weekStart);
       const group = weeks.get(week) ?? [];
       for (const [index, card] of day.entries()) {
         // Apply positive adjustments once and distribute negative adjustments without going below zero.
         const recorded = card.metrics.actual ?? 0;
-        const raw = Math.min(remaining, Math.max(0, recorded + (index === 0 ? Math.max(0, adjustment) : 0)));
-        remaining = Math.max(0, remaining - raw);
-        card.metrics.actual = raw;
-        card.metrics.paid = raw + (card.metrics.pto ?? 0) + premiumHours(card);
-        card.metrics.variance = raw - (card.metrics.scheduled ?? 0);
+        const positiveAdjustment = index === 0 ? Math.max(0, adjustment) : 0;
+        const actual = Math.min(remaining, Math.max(0, recorded + positiveAdjustment));
+        const payable = payableHours(card);
+        const paid = Math.min(payableRemaining, Math.max(0, payable + positiveAdjustment));
+        remaining -= actual;
+        payableRemaining -= paid;
+        card.metrics.actual = actual;
+        card.metrics.paid = paid + (card.metrics.pto ?? 0) + premiumHours(card);
+        card.metrics.variance = actual - (card.metrics.scheduled ?? 0);
         card.metrics.split = index === 0 ? Math.max(0, day.filter(other => other.start).length - 1) : 0;
         const rate = employee.wageRates ? cardWageRate(employee.wageRates, card) ?? null : undefined;
         const hourly = rate === undefined ? legacyRate : hourlyRate(rate ?? undefined);
         if (holidayPolicy) {
           const name = holidays.get(date);
           const salaried = rate?.basis === "annual_salary" || (rate === undefined && /salary|year|month|week|annual/i.test(employee.wage));
-          const holidayHours = name && confirmedCards.has(card) && !salaried ? Math.min(raw, recorded) : 0;
+          const holidayHours = name && confirmedCards.has(card) && !salaried ? Math.min(paid, payable) : 0;
           card.metrics.holiday = holidayHours;
           card.metrics.holidayPremium = holidayHours && hourly === null ? null : holidayHours * (hourly ?? 0) * (holidayPolicy.holidayPayMultiplier - 1);
           if (holidayHours && name) card.notes.push(name);
         }
-        group.push({ card, hours: raw, rate, hourly });
+        group.push({ card, hours: paid, rate, hourly });
       }
       weeks.set(week, group);
     }

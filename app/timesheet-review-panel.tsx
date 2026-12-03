@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { noShowReasons, reviewBatchLimit } from "../workforce/timesheet-review-types";
 import type { ReviewAction, ReviewItem, TimesheetReview } from "../workforce/timesheet-review-types";
+import type { OutsideShiftChoice } from "../workforce/outside-shift";
 import { saveId } from "./team/client";
 
 type View = "needs-review" | "looking-good" | "resolved-no-show";
@@ -21,6 +22,7 @@ type Props = {
   onOpenCard: (item: ReviewItem, button: HTMLButtonElement) => boolean;
 };
 const endpoint = "/api/workspace/timesheet-review";
+type OutsideReviewDetails = { reason: string; early: OutsideShiftChoice | null; late: OutsideShiftChoice | null };
 const views: { id: View; label: string }[] = [
   { id: "needs-review", label: "Needs review" },
   { id: "looking-good", label: "Looking good" },
@@ -40,6 +42,7 @@ export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, ca
   const [expanded, setExpanded] = useState(false);
   const [selection, setSelection] = useState<Record<string, string>>({});
   const [reasonTarget, setReasonTarget] = useState("");
+  const [outsideTarget, setOutsideTarget] = useState("");
   const reasonLabel = useId();
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
@@ -94,7 +97,7 @@ export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, ca
   const dateLabel = (value: string) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(value + "T12:00:00Z"));
   const timeLabel = (value: string) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(new Date(value));
 
-  function choose(next: View) { setExpanded(!expanded || view !== next); setView(next); setSelection({}); setReasonTarget(""); }
+  function choose(next: View) { setExpanded(!expanded || view !== next); setView(next); setSelection({}); setReasonTarget(""); setOutsideTarget(""); }
   function toggle(item: ReviewItem) {
     setSelection(current => {
       const next = { ...current };
@@ -104,18 +107,19 @@ export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, ca
     });
   }
 
-  async function submit(action: ReviewAction, targets: ReviewItem[], absence?: { reason: string; note: string }) {
+  async function submit(action: ReviewAction, targets: ReviewItem[], details?: { reason: string; note: string } | OutsideReviewDetails) {
     if (!targets.length || targets.length > reviewBatchLimit || mutation.current || loadError) return;
     mutation.current = true;
     setPending(true); setSaveError(""); setStatus("");
     try {
       const result = await reviewRequest<{ saved: boolean; count: number }>("", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: saveId(), period: { start, end }, action, targets: targets.map(({ key, version }) => ({ key, version })), ...absence }),
+        body: JSON.stringify({ id: saveId(), period: { start, end }, action, targets: targets.map(({ key, version }) => ({ key, version })), ...details }),
       });
       const noun = result.count === 1 ? "card" : "cards";
-      setStatus(action === "no_show" ? "No-show reason saved." : `${result.count} time ${noun} ${action === "approve" ? "approved" : "marked reviewed"}.`);
-      setSelection({}); setReasonTarget("");
+      setStatus(action === "review_outside_shift" ? "Outside-shift review saved." : action === "no_show" ? "No-show reason saved."
+        : `${result.count} time ${noun} ${action === "approve" ? "approved" : "marked reviewed"}.`);
+      setSelection({}); setReasonTarget(""); setOutsideTarget("");
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Review could not be saved.");
     } finally {
@@ -169,6 +173,8 @@ export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, ca
           <div>
             <strong>{item.employee}</strong>
             <p>{dateLabel(item.date)} · {item.role || "Unassigned"} · {timeLabel(item.start)}{item.end ? ` – ${timeLabel(item.end)}` : " · Open"}</p>
+            {item.outsideShift && item.end && <OutsideShiftSummary outside={item.outsideShift} timeZone={timeZone}
+              recordedStart={item.start} recordedEnd={item.end} />}
             {item.status === "approved" || item.status === "resolved-no-show" ? <p>{item.status === "approved" ? "Approved" : item.decision?.reason} · {item.decision?.actor}</p> : null}
             {item.status === "needs-review" && item.issues.length ? <p>{item.issues.join(" · ")}</p> : null}
             {item.status === "ready" && item.decision ? <p>Issues reviewed by {item.decision.actor}</p> : null}
@@ -183,7 +189,12 @@ export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, ca
               onClick={event => { if (!onOpenCard(item, event.currentTarget)) setSaveError("This card is updating. Refresh the review and try again."); }}>{item.kind === "card" ? "Open time card" : "Add missing time"}</button> : null}
             {item.allowedAction === "no_show" && <button type="button" className="secondary-action" disabled={pending || Boolean(loadError)}
               onClick={() => { setReasonTarget(item.key); setReason(""); setNote(""); }}>Add no-show reason</button>}
+            {item.outsideShift?.canReview && <button type="button" className="secondary-action" disabled={pending || Boolean(loadError)}
+              onClick={() => setOutsideTarget(item.key)}>{item.outsideShift.decision ? "Revise outside-shift review" : "Review time outside shift"}</button>}
           </div>
+          {outsideTarget === item.key && item.outsideShift?.canReview && <OutsideShiftForm key={item.version}
+            outside={item.outsideShift} disabled={pending || Boolean(loadError)} onCancel={() => setOutsideTarget("")}
+            onSave={details => void submit("review_outside_shift", [item], details)} />}
           {reasonTarget === item.key && item.allowedAction === "no_show" && <form className="ts-assistant-reason" onSubmit={event => saveAbsence(event, item)}>
             <label><span id={reasonLabel}>Reason</span><select aria-labelledby={reasonLabel} value={reason} onChange={event => setReason(event.target.value)} required>
               <option value="">Choose a reason</option>{noShowReasons.map(value => <option key={value}>{value}</option>)}
@@ -196,4 +207,71 @@ export function TimesheetReviewPanel({ start, end, timeZone, daily, revision, ca
       </div>)}
     </div> : null}
   </section>;
+}
+
+function extraTime(ms: number) {
+  const seconds = Math.round(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  return [minutes ? `${minutes} min` : "", remainder ? `${remainder} sec` : ""].filter(Boolean).join(" ") || "under 1 sec";
+}
+
+function OutsideShiftSummary({ outside, timeZone, recordedStart, recordedEnd }: {
+  outside: NonNullable<ReviewItem["outsideShift"]>; timeZone?: string; recordedStart: string; recordedEnd: string;
+}) {
+  const time = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZone });
+  const interval = (start: string, end: string) => time.formatRange(new Date(start), new Date(end));
+  const { decision, paidHours } = outside;
+  return <>
+    <p>Scheduled {interval(outside.scheduledStart, outside.scheduledEnd)}</p>
+    <p>Recorded {interval(recordedStart, recordedEnd)}</p>
+    <p>{[outside.earlyMs ? `${extraTime(outside.earlyMs)} before start` : "", outside.lateMs ? `${extraTime(outside.lateMs)} after end` : ""].filter(Boolean).join(" · ")}</p>
+    {outside.earlyWorkReported && <p>Employee reported early work.</p>}
+    {decision && <>
+      <p>Reviewed work window {interval(decision.paidStart, decision.paidEnd)} · {decision.actor}</p>
+      <p className="ts-assistant-note">{decision.reason}</p>
+      {paidHours && <p>Paid-hours preview · {paidHours.regular.toFixed(2)} regular · {paidHours.overtime.toFixed(2)} overtime · {paidHours.doubleTime.toFixed(2)} double time</p>}
+    </>}
+  </>;
+}
+
+function OutsideShiftForm({ outside, disabled, onCancel, onSave }: { outside: NonNullable<ReviewItem["outsideShift"]>;
+  disabled: boolean; onCancel: () => void; onSave: (details: OutsideReviewDetails) => void }) {
+  const [early, setEarly] = useState(outside.earlyWorkReported ? "worked" : "");
+  const [late, setLate] = useState("");
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const choice = (edge: "early" | "late", kind: string): OutsideShiftChoice | null =>
+      kind === "partial" ? { kind, offDutyMinutes: Number(fields.get(edge + "Minutes")) }
+      : kind === "off-duty" || kind === "worked" ? { kind } : null;
+    const reason = String(fields.get("reason") ?? "").trim();
+    if (reason) onSave({ reason, early: outside.earlyMs ? choice("early", early) : null, late: outside.lateMs ? choice("late", late) : null });
+  }
+  return <form className="ts-assistant-reason" aria-label="Review time outside shift" onSubmit={save}>
+    {outside.earlyMs > 0 && <OutsideShiftEdge edge="early" available={outside.earlyMs} value={early} onChange={setEarly}
+      reportedWork={outside.earlyWorkReported} disabled={disabled} />}
+    {outside.lateMs > 0 && <OutsideShiftEdge edge="late" available={outside.lateMs} value={late} onChange={setLate} disabled={disabled} />}
+    <label>Reason<textarea name="reason" maxLength={1000} required disabled={disabled} /></label>
+    <div><button type="button" disabled={disabled} onClick={onCancel}>Cancel</button>
+      <button type="submit" className="ts-primary" disabled={disabled}>Save review</button></div>
+  </form>;
+}
+
+function OutsideShiftEdge({ edge, available, value, onChange, reportedWork, disabled }: { edge: "early" | "late";
+  available: number; value: string; onChange: (next: string) => void; reportedWork?: boolean; disabled: boolean }) {
+  const label = edge === "early" ? "Time before the shift" : "Time after the shift";
+  if (reportedWork) return <p>{label} · Count all recorded minutes</p>;
+  const max = Math.ceil(available / 60_000) - 1;
+  return <>
+    <label>{label}<select value={value} onChange={event => onChange(event.target.value)} required disabled={disabled}>
+      <option value="">Choose what was worked</option>
+      <option value="worked">Worked the full time</option>
+      <option value="off-duty">Off duty the full time</option>
+      {max > 0 && <option value="partial">Worked part of the time</option>}
+    </select></label>
+    {value === "partial" && <label>{edge === "early" ? "Off-duty minutes after clock-in" : "Off-duty minutes before clock-out"}
+      <input name={edge + "Minutes"} type="number" min={1} max={max} step={1} required disabled={disabled} />
+    </label>}
+  </>;
 }

@@ -632,6 +632,21 @@ export const timesheetReviews = sqliteTable("timesheet_reviews", {
   check("timesheet_reviews_action_check", sql`${table.action} IN ('approve', 'resolve', 'no_show') AND (${table.action} != 'no_show' OR length(trim(${table.reason})) > 0)`),
 ]);
 
+export const timesheetOutsideShiftReviews = sqliteTable("timesheet_outside_shift_reviews", {
+  id: id(),
+  targetKey: text("target_key").notNull(),
+  clockVersion: text("clock_version").notNull(),
+  employeeId: integer("employee_id").notNull().references(() => employees.id),
+  actorAccountId: integer("actor_account_id").notNull().references(() => accounts.id),
+  paidStart: text("paid_start").notNull(),
+  paidEnd: text("paid_end").notNull(),
+  reason: text("reason").notNull(),
+  createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  index("timesheet_outside_shift_reviews_target_idx").on(table.targetKey, table.clockVersion, table.id),
+  check("timesheet_outside_shift_reviews_bounds_check", sql`length(trim(${table.reason})) > 0 AND ${table.paidStart} <= ${table.paidEnd}`),
+]);
+
 export const timesheetLockEvents = sqliteTable("timesheet_lock_events", {
   id: id(),
   targetKey: text("target_key").notNull(),

@@ -7,7 +7,7 @@ export type WorkweekScope = { companyWide: boolean; dataPeriod?: { start: string
 type PayableCard = { card: TimeCard; hours: number; rate?: WageRate | null; hourly: number | null };
 
 const money = (value: number) => Math.round(value * 100) / 100;
-const hasHours = (row: PayableCard) => (row.card.metrics.actual ?? 0) > 0 || (row.card.metrics.pto ?? 0) > 0;
+const hasHours = (row: PayableCard) => row.hours > 0 || (row.card.metrics.pto ?? 0) > 0;
 const hour = 3600000;
 
 export function allocateWorkedTime(rows: { date: string; worked: number; hasActual: boolean }[], week: string, policy: OvertimePolicy, exempt = false) {
@@ -34,7 +34,7 @@ export function allocateWorkedTime(rows: { date: string; worked: number; hasActu
 }
 
 function allocateOvertime(rows: PayableCard[], week: string, policy: OvertimePolicy, exempt: boolean) {
-  const allocation = allocateWorkedTime(rows.map(({ card, hours }) => ({ date: card.date, worked: Math.round(hours * hour), hasActual: (card.metrics.actual ?? 0) > 0 })), week, policy, exempt);
+  const allocation = allocateWorkedTime(rows.map(({ card, hours }) => ({ date: card.date, worked: Math.round(hours * hour), hasActual: hours > 0 })), week, policy, exempt);
   rows.forEach(({ card }, index) => {
     const { regular, overtime, doubleTime } = allocation[index];
     card.metrics.regular = regular / hour;
@@ -54,11 +54,10 @@ export function priceWorkweek(rows: PayableCard[], week: string, policy: Overtim
   const exempt = salaries.length > 0 && !mixedBasis && salaries[0].rate?.overtimeExempt === true;
   if (!needsReview) allocateOvertime(rows, week, policy, exempt);
 
-  const worked = rows.filter(row => (row.card.metrics.actual ?? 0) > 0);
-  const workedHours = worked.reduce((sum, { card }) => sum + (card.metrics.actual ?? 0), 0);
+  const worked = rows.filter(row => row.hours > 0);
+  const workedHours = worked.reduce((sum, row) => sum + row.hours, 0);
   const knownRates = worked.every(row => row.hourly !== null);
-  const weighted = knownRates && workedHours > 0 ? worked.reduce((sum, row) =>
-    sum + (row.card.metrics.actual ?? 0) * (row.hourly ?? 0), 0) / workedHours : null;
+  const weighted = knownRates && workedHours > 0 ? worked.reduce((sum, row) => sum + row.hours * (row.hourly ?? 0), 0) / workedHours : null;
   const hasMultipleRates = new Set(worked.map(row => row.hourly)).size > 1;
 
   for (const row of rows) {

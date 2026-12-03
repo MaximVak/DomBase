@@ -10,6 +10,23 @@ const at = (date, time) => new Date(`${date}T${time}:00`).toISOString();
 const base = { employees, shifts: [], adjustments: [], pto: [], events: [], start: "2026-08-03", end: "2026-08-09", now: new Date("2026-08-10T12:00:00").getTime(), rounding: "actual", weekStart: 1, mandatoryMealBreak: true, mealBreakAfterHours: 5 };
 function eventsFor(date, start, end, breakMinutes = 0, id = 1, nextDay = false) { return timeCardEvents({ employeeId: 1, date, start, end, nextDay, breakMinutes, role: "Sales", note: "", eventIds: [] }, id); }
 
+test("reviewed payable intervals keep recorded hours and allocate daily and weekly premiums from work", () => {
+  const overnight = eventsFor("2026-08-03", "22:00", "02:00", 0, 1, true);
+  const long = eventsFor("2026-08-05", "06:00", "21:00", 30, 3);
+  const earlyOnly = eventsFor("2026-08-06", "08:56", "08:59", 0, 10);
+  const events = [...overnight, ...long, ...earlyOnly];
+  const reviewedPaidTime = new Map([
+    [1, { paidStart: at("2026-08-03", "22:15"), paidEnd: at("2026-08-04", "01:45") }],
+    [3, { paidStart: at("2026-08-05", "07:00"), paidEnd: at("2026-08-05", "20:00") }],
+    [10, { paidStart: earlyOnly[1].at, paidEnd: earlyOnly[1].at }],
+  ]);
+  const overtimePolicy = { ...defaultOvertimePolicy, overtimeWeeklyHours: 10 };
+  const cards = buildTimeCards({ ...base, events, reviewedPaidTime, overtimePolicy }).filter(card => card.start);
+  assert.deepEqual(cards.map(({ metrics: m }) => [m.actual, m.paid, m.regular, m.ot, m.doubleOt, m.breaks]), [
+    [2, 1.75, 1.75, 0, 0, 0], [2, 1.75, 1.75, 0, 0, 0], [14.5, 12.5, 6.5, 5.5, .5, .5], [.05, 0, 0, 0, 0, 0],
+  ]);
+});
+
 const hours = value => value * 3600;
 const leaveTerms = { category: "pto", method: "fixed", fixedFrequency: "annual", fixedAllowanceSeconds: hours(40),
   earnedSeconds: hours(1), perWorkedSeconds: hours(20), maxBalanceSeconds: null, carryoverSeconds: null, waitingDays: 0, tenureBonuses: [] };
