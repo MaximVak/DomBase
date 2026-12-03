@@ -16,7 +16,7 @@ import { clockPolicy, kioskBreakView, resolveBreakDetails, workplaceDate } from 
 import { nextDate } from "../workforce/time";
 import { clockEntryUnlocked } from "../workforce/timesheet-lock-guards";
 import { assistedOutPolicyGuard, insertAssistance, isAutomaticRecovery, planAssistance, shiftBounds } from "./assistance";
-import type { ClockDetails } from "./break-rules";
+import type { ClockDetails, ScheduledShiftEvidence } from "./break-rules";
 import { accountantEarlyWindowMs } from "./break-rules";
 import type { DocumentBucket } from "../documents/types";
 import { clockPhotoGrant, kioskPhotosEnabled, saveClockPhoto } from "./clock-photo";
@@ -33,7 +33,8 @@ const maxApprovalMs = 5 * 60_000;
 function selectClockInShift(candidates: ClockInCandidate[], time: number, date: string, allowance: number) {
   const matching = candidates.filter(candidate => time >= candidate.start - allowance && time < candidate.end);
   const upcoming = candidates.find(candidate => candidate.shift.date === date && time < candidate.start - allowance);
-  return { ready: matching[0], upcoming, matchingCount: matching.length };
+  const upcomingCount = upcoming ? candidates.filter(candidate => candidate.shift.date === date && candidate.start === upcoming.start).length : 0;
+  return { ready: matching[0], upcoming, matchingCount: matching.length, upcomingCount };
 }
 
 export function createKioskService(db: KioskOperatorDatabase, options: { secret: string; now?: () => number; bucket?: DocumentBucket }) {
@@ -87,6 +88,16 @@ export function createKioskService(db: KioskOperatorDatabase, options: { secret:
       try { return [{ shift, ...shiftBounds(shift, zone) }]; }
       catch { return []; }
     }).sort((a, b) => a.start - b.start);
+  }
+  async function scheduledShiftEvidence(candidate: ClockInCandidate | undefined, matchCount: number, checkPublicationsSince?: number): Promise<ScheduledShiftEvidence> {
+    if (!candidate || candidate.shift.publicationId === null || candidate.shift.roleId === null) return { status: "missing" };
+    if (matchCount !== 1) return { status: "ambiguous" };
+    // A replay or a backdated report may arrive after a publication changed
+    // the available matches. Keep that clock time but leave the schedule for review.
+    if (checkPublicationsSince !== undefined && await db.get(sql`SELECT 1 FROM schedule_publications
+      WHERE julianday(published_at) >= julianday(${new Date(checkPublicationsSince).toISOString()}) LIMIT 1`)) return { status: "unverified" };
+    return { status: "matched", shiftId: candidate.shift.id, publicationId: candidate.shift.publicationId, roleId: candidate.shift.roleId,
+      startsAt: new Date(candidate.start).toISOString(), endsAt: new Date(candidate.end).toISOString() };
   }
   async function clockInSchedule(employeeId: number, roleIds: number[], time: number) {
     if (!roleIds.length) return;
@@ -243,21 +254,24 @@ export function createKioskService(db: KioskOperatorDatabase, options: { secret:
     if (!role) throw new AuthError(403, "Choose one of your active job roles.");
     const date = workplaceDate(clockTime, policy.zone);
     const candidates = await clockInCandidates(employeeId, [roleId], date, policy.zone);
-    const { ready, upcoming, matchingCount } = selectClockInShift(candidates, clockTime, date, policy.earlyClockInMinutes * 60000);
+    const { ready, upcoming, matchingCount, upcomingCount } = selectClockInShift(candidates, clockTime, date, policy.earlyClockInMinutes * 60000);
     if (draft.details?.assisted) {
       const assistance = await planAssistance(db, employeeId, previous, draft, clockTime, policy, ready?.shift ?? null);
-      return { roleId, roleName: role.name, shift: ready?.shift ?? null, requiresApproval: false, details: { california: true as const, assistance } };
+      const scheduledShift = await scheduledShiftEvidence(ready, matchingCount, assistance ? Date.parse(assistance.requestedAt) : clockTime);
+      return { roleId, roleName: role.name, shift: ready?.shift ?? null, requiresApproval: false, details: { california: true as const, assistance, scheduledShift } };
     }
     if (ready) {
       const early = ready.start - clockTime;
       const scheduledStart = online && matchingCount === 1 && !draft.details?.worked && early > 0 && early <= accountantEarlyWindowMs
         ? new Date(ready.start).toISOString() : undefined;
+      const scheduledShift = await scheduledShiftEvidence(ready, matchingCount, online ? undefined : clockTime);
       return { roleId, roleName: role.name, shift: ready.shift, requiresApproval: false,
-        details: { ...details, ...(scheduledStart ? { scheduledStart } : {}) } };
+        details: { ...details, scheduledShift, ...(scheduledStart ? { scheduledStart } : {}) } };
     }
     if (upcoming && policy.blockEarlyClockIn && !draft.details?.worked) throw new AuthError(422, "It is too early to clock in.");
+    const scheduledShift = await scheduledShiftEvidence(upcoming, upcomingCount, online ? undefined : clockTime);
     return { roleId, roleName: role.name, shift: upcoming?.shift ?? null,
-      requiresApproval: !upcoming || policy.blockEarlyClockIn, details };
+      requiresApproval: !upcoming || policy.blockEarlyClockIn, details: { ...details, scheduledShift } };
   }
   async function prepareClock(device: RegisteredDevice, person: Person, body: Record<string, unknown>) {
     exactKeys(body, ["eventType", "roleId", "explanation", "ticket", "details", "offline", "photo"]);

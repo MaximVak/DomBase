@@ -147,6 +147,7 @@ test("registered tablets, PIN sessions and action-scoped approvals use isolated 
     assert.equal((await clock("approve", p.cookie, { requestId: pending.requestId, pin: managerPin })).status, 401);
     const [event] = await db.select().from(schema.clockEvents).where(eq(schema.clockEvents.idempotencyKey, pending.requestId));
     assert.equal(event.employeeId, f.a.id); assert.equal(event.recordedByAccountId, f.manager.id); assert.equal(event.deviceId, deviceId); assert.equal(event.source, "kiosk"); assert.equal(event.occurredAt, new Date(actionAt).toISOString());
+    assert.deepEqual(event.clockDetails?.scheduledShift, { status: "missing" });
     assert.ok(photoGrant.startsWith(`${event.id}.`));
     const image = Uint8Array.of(255, 216, 255, 224, 0, 2, 255, 217);
     const upload = (cookie, bytes = image, requestOrigin = origin) => kiosk.handle(new Request(`${origin}/api/kiosk/clock-photo`, {
@@ -357,9 +358,12 @@ test("registered tablets, PIN sessions and action-scoped approvals use isolated 
     const pin = "812018";
     await ok(await adm("employee-pin", ownerCookie, { employeeId: employee.id, pin, password }));
     const [publication] = await db.insert(schema.schedulePublications).values({ version: 555, publishedByAccountId: f.owner.id }).returning();
-    await db.insert(schema.shifts).values([["09:00", "11:00", "Morning handoff"], ["13:00", "15:00", "Afternoon pickup"], ["17:00", "19:00", ""]].map(([startTime, endTime, notes]) => ({
+    const [morning, afternoon, evening, replayShift, firstOverlap, , overnight] = await db.insert(schema.shifts).values([
+      ["09:00", "11:00", "Morning handoff"], ["13:00", "15:00", "Afternoon pickup"], ["17:00", "19:00", ""],
+      ["19:15", "20:00", ""], ["20:30", "21:15", ""], ["20:45", "21:30", ""], ["22:00", "02:00", ""],
+    ].map(([startTime, endTime, notes]) => ({
       employeeId: employee.id, roleId: f.roleA.id, date, startTime, endTime, notes, publicationId: publication.id,
-    })));
+    }))).returning();
     const alternate = { employeeId: employee.id, roleId: f.roleB.id, date, startTime: "15:00", endTime: "16:00", notes: "Alternate role instructions", publicationId: publication.id };
     await db.insert(schema.shifts).values([
       alternate,
@@ -382,10 +386,13 @@ test("registered tablets, PIN sessions and action-scoped approvals use isolated 
     ].sort((a, b) => a.roleId - b.roleId) });
     let actor = await signedIn();
     assert.deepEqual(actor.data.clockInSchedule, schedule("Morning handoff"));
+    assert.equal((await send("clock", actor.cookie, { ...clockIn, details: { scheduledShift: { status: "missing" } } })).status, 400);
     assert.equal((await send("clock", actor.cookie, clockIn)).status, 422);
     at++;
     await ok(await send("clock", actor.cookie, clockIn));
-    at = stamp("10:00");
+    const [rescheduled] = await db.insert(schema.schedulePublications).values({ version: 551, publishedByAccountId: f.owner.id, publishedAt: new Date(stamp("08:56")).toISOString() }).returning();
+    await db.update(schema.shifts).set({ startTime: "09:10", endTime: "11:15", publicationId: rescheduled.id }).where(eq(schema.shifts.id, morning.id));
+    at = stamp("11:04");
     actor = await signedIn();
     assert.equal(actor.data.clockInSchedule, undefined);
     await ok(await send("clock", actor.cookie, clockOut));
@@ -401,13 +408,46 @@ test("registered tablets, PIN sessions and action-scoped approvals use isolated 
     await ok(await send("sync", deviceCookie, { ...clockIn, attemptedAt: at, ticket: actor.data.replay.ticket }));
     at = stamp("18:00");
     await ok(await send("clock", (await signedIn()).cookie, clockOut));
-    const starts = (await db.select().from(schema.clockEvents).where(eq(schema.clockEvents.employeeId, employee.id)))
-      .filter(event => event.eventType === "in" && Date.parse(event.occurredAt) >= stamp("08:55"));
+    at = stamp("19:13");
+    actor = await signedIn();
+    const attemptedAt = at;
+    at = stamp("19:16");
+    const [replayPublication] = await db.insert(schema.schedulePublications).values({ version: 552, publishedByAccountId: f.owner.id, publishedAt: new Date(at).toISOString() }).returning();
+    await db.update(schema.shifts).set({ endTime: "20:10", publicationId: replayPublication.id }).where(eq(schema.shifts.id, replayShift.id));
+    assert.deepEqual(await ok(await send("sync", deviceCookie, { ...clockIn, attemptedAt, ticket: actor.data.replay.ticket })), { outcome: "synced" });
+    at = stamp("20:00");
+    await ok(await send("clock", (await signedIn()).cookie, clockOut));
+    at = stamp("20:55");
+    await ok(await send("clock", (await signedIn()).cookie, clockIn));
+    at = stamp("21:00");
+    await ok(await send("clock", (await signedIn()).cookie, clockOut));
+    at = stamp("22:00");
+    await ok(await send("clock", (await signedIn()).cookie, clockIn));
+    const overnightEnd = zonedTimestamp(nextDate(date), "02:00", zone);
+    at = overnightEnd;
+    await ok(await send("clock", (await signedIn()).cookie, clockOut));
+    const events = await db.select().from(schema.clockEvents).where(eq(schema.clockEvents.employeeId, employee.id)).orderBy(schema.clockEvents.id);
+    const starts = events.filter(event => event.eventType === "in");
     assert.deepEqual(starts.map(event => [Date.parse(event.occurredAt), event.clockDetails?.scheduledStart, event.clockDetails?.earlyWork]), [
       [stamp("08:55"), new Date(stamp("09:00")).toISOString(), undefined],
       [stamp("12:57"), undefined, true],
       [stamp("16:58"), undefined, undefined],
+      [stamp("19:13"), undefined, undefined],
+      [stamp("20:55"), undefined, undefined],
+      [stamp("22:00"), undefined, undefined],
     ]);
+    const savedShift = (shift, start, end) => ({ status: "matched", shiftId: shift.id, publicationId: publication.id,
+      roleId: f.roleA.id, startsAt: new Date(stamp(start)).toISOString(), endsAt: new Date(end).toISOString() });
+    assert.deepEqual(starts.map(event => event.clockDetails?.scheduledShift), [
+      savedShift(morning, "09:00", stamp("11:00")),
+      savedShift(afternoon, "13:00", stamp("15:00")),
+      savedShift(evening, "17:00", stamp("19:00")),
+      { status: "unverified" }, { status: "ambiguous" },
+      savedShift(overnight, "22:00", overnightEnd),
+    ]);
+    assert.equal(starts[4].shiftId, firstOverlap.id);
+    assert.equal(events[1].occurredAt, new Date(stamp("11:04")).toISOString());
+    assert.equal(events[1].shiftId, morning.id);
   });
   await t.test("assisted clock times, role-scoped attendance and reminders preserve raw entries", async () => {
     const { nextDate, zonedTimestamp } = await loadServerModule("workforce/time.ts");

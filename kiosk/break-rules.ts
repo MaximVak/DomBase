@@ -3,7 +3,10 @@ export type BreakKind = "rest" | "meal";
 export type BreakIssue = { kind: BreakKind; slot: number; canWaive?: boolean };
 export type BreakReport = { kind: BreakKind; slot: number; outcome: "missed" | "unrecorded" | "waived"; reason?: string };
 export type ActionDetails = { assisted?: ReportedTime; breakKind?: BreakKind; worked?: boolean; offDutyExtension?: boolean; reports?: BreakReport[] };
-export type ClockDetails = { assistance?: PlannedAssistance; california?: true; breakKind?: BreakKind; minimumMinutes?: number; unpaidSeconds?: number; earlyWork?: boolean; scheduledStart?: string; reports?: BreakReport[] };
+export type ScheduledShiftEvidence =
+  | { status: "matched"; shiftId: number; publicationId: number; roleId: number; startsAt: string; endsAt: string }
+  | { status: "missing" | "ambiguous" | "unverified" };
+export type ClockDetails = { assistance?: PlannedAssistance; california?: true; breakKind?: BreakKind; minimumMinutes?: number; unpaidSeconds?: number; earlyWork?: boolean; scheduledStart?: string; scheduledShift?: ScheduledShiftEvidence; reports?: BreakReport[] };
 export const accountantEarlyWindowMs = 5 * 60_000;
 export type BreakEvent = { type: "in" | "out" | "break" | "break_end"; at: number; automatic?: boolean; details?: ClockDetails | null };
 const minute = 60000;

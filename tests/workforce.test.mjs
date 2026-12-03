@@ -162,9 +162,10 @@ test("shared workforce operations persist, scope, audit and serialize actual D1 
   });
   await t.test("time-card corrections retain immutable raw punches and attributed revisions", async () => {
     const collidingId = 81011;
+    const scheduledShift = { status: "matched", shiftId: 3201, publicationId: 512, roleId: 401, startsAt: "2026-10-31T16:00:00.000Z", endsAt: "2026-11-01T00:00:00.000Z" };
     const [olderCard] = await db.insert(schema.timeCards).values({ id: collidingId, employeeId: createdId, workDate: "2026-10-25" }).returning();
     const raw = await db.insert(schema.clockEvents).values([
-      { id: collidingId, employeeId: createdId, eventType: "in", occurredAt: "2026-10-31T16:00:00.000Z", roleName: "Shared job", source: "system" },
+      { id: collidingId, employeeId: createdId, eventType: "in", occurredAt: "2026-10-31T16:00:00.000Z", roleName: "Shared job", source: "system", clockDetails: { scheduledShift } },
       { employeeId: createdId, eventType: "out", occurredAt: "2026-11-01T00:00:00.000Z", roleName: "Shared job", source: "system" },
     ]).returning();
     const before = await snapshot(owner); const ids = raw.map(event => event.id); const beforeEvents = before.state.clockEvents.filter(event => ids.includes(event.id));
@@ -179,7 +180,7 @@ test("shared workforce operations persist, scope, audit and serialize actual D1 
     } }], newToken())));
     const unchanged = await db.select().from(schema.clockEvents).where(eq(schema.clockEvents.employeeId, createdId)); assert.deepEqual(unchanged, raw);
     const view = await snapshot(second); assert.equal(view.state.clockEvents.some(event => ids.includes(event.id)), false); assert.equal(view.state.clockEvents.find(event => event.id === 77001).at, events[0].at);
-    assert.deepEqual(view.state.clockEvents.find(event => event.id === 77001).clockDetails, { california: true });
+    assert.deepEqual(view.state.clockEvents.find(event => event.id === 77001).clockDetails, { california: true, scheduledShift });
     const [edit] = await db.select().from(schema.timeCardEdits).where(eq(schema.timeCardEdits.id, 77003)); assert.equal(edit.actorAccountId, f.owner.id); assert.equal(edit.revision, 1); assert.deepEqual(edit.before.eventIds, ids);
     assert.notEqual(edit.cardId, collidingId);
     assert.deepEqual(await db.select().from(schema.timeCards).where(eq(schema.timeCards.id, collidingId)), [olderCard]);
