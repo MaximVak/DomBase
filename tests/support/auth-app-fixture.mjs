@@ -8,7 +8,7 @@ import { loadServerModule } from "../../scripts/server-runtime.mjs";
 export const testEmail = "local-owner@example.test";
 export const testPassword = "Local browser verification passphrase!";
 
-export async function startAuthApp({ seed } = {}) {
+export async function startAuthApp({ seed, vars = {} } = {}) {
   await mkdir(join(projectRoot, ".wrangler"), { recursive: true });
   const statePath = await mkdtemp(join(projectRoot, ".wrangler/auth-app-"));
   let worker;
@@ -32,7 +32,7 @@ export async function startAuthApp({ seed } = {}) {
     worker = await unstable_dev(join(projectRoot, "dist/server/index.js"), {
       config: join(projectRoot, "dist/server/wrangler.json"), local: true,
       ip: "127.0.0.1", port: 0, inspect: false, logLevel: "error", persist: true, persistTo: statePath,
-      vars: { AUTH_RATE_LIMIT_SECRET: "isolated-app-verification-secret-at-least-32-characters", AUTH_PRIVATE_FIELD_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }, envFiles: [],
+      vars: { AUTH_RATE_LIMIT_SECRET: "isolated-app-verification-secret-at-least-32-characters", AUTH_PRIVATE_FIELD_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ...vars }, envFiles: [],
       experimental: { disableExperimentalWarning: true, watch: false, disableDevRegistry: true },
     });
     const origin = `http://${worker.address}:${worker.port}`;

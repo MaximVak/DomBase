@@ -1,18 +1,18 @@
 import { and, eq, getTableColumns, sql } from "drizzle-orm";
 import * as s from "../db/schema";
 import { AuthError } from "../auth/http";
-import type { Context, Database } from "./context";
+import type { Database, ReadContext } from "./context";
 import type { RecordContext } from "./records";
 import type { Change } from "./contract";
 import * as v from "./validation";
 import { shiftColors } from "../app/shift-builder";
 import { openShiftIsFuture } from "../app/open-shifts-model";
 import type { OpenShift, OpenSchedule } from "../app/open-shifts-model";
-export function openScheduleQueries(db: Database, ctx: Context, period: { start: string; end: string }) {
+export function openScheduleQueries(db: Database, ctx: ReadContext, period: { start: string; end: string }) {
   const allowed = ctx.permissions["schedule.read"] ? sql`1=1` : sql`0=1`, notes = ctx.permissions["schedule.notes.read"];
   return [
-    db.select({ ...getTableColumns(s.openShifts), notes: notes ? s.openShifts.notes : sql<string>`''`, role: s.roles.name, departmentId: s.roles.departmentId, pendingClaims: sql<number>`(SELECT count(*) FROM open_shift_claims c WHERE c.open_shift_id=open_shifts.id AND c.status='pending')` }).from(s.openShifts).innerJoin(s.roles, eq(s.roles.id,s.openShifts.roleId)).where(and(allowed,ctx.activeActor(),ctx.roleFilter(s.roles.id),sql`((${s.openShifts.archivedAt} IS NULL AND ${s.openShifts.filledShiftId} IS NULL AND ${s.openShifts.date} BETWEEN ${period.start} AND ${period.end}) OR ${s.openShifts.id} IN (SELECT open_shift_id FROM open_shift_draft_changes WHERE owner_account_id=${ctx.account.id}))`)).orderBy(s.openShifts.date,s.openShifts.id).limit(2001),
-    db.select({ ...getTableColumns(s.openShiftDraftChanges), notes: notes ? s.openShiftDraftChanges.notes : sql<string>`''`, role: s.roles.name, departmentId: s.roles.departmentId }).from(s.openShiftDraftChanges).innerJoin(s.roles,eq(s.roles.id,s.openShiftDraftChanges.roleId)).where(and(allowed,ctx.activeActor(),eq(s.openShiftDraftChanges.ownerAccountId,ctx.account.id),ctx.roleFilter(s.roles.id))).orderBy(s.openShiftDraftChanges.id).limit(1001),
+    db.select({ ...getTableColumns(s.openShifts), notes: notes ? s.openShifts.notes : sql<string>`''`, role: s.roles.name, departmentId: s.roles.departmentId, pendingClaims: sql<number>`(SELECT count(*) FROM open_shift_claims c WHERE c.open_shift_id=open_shifts.id AND c.status='pending')` }).from(s.openShifts).innerJoin(s.roles, eq(s.roles.id,s.openShifts.roleId)).where(and(allowed,ctx.activeActor(),ctx.roleFilter(s.roles.id),sql`((${s.openShifts.archivedAt} IS NULL AND ${s.openShifts.filledShiftId} IS NULL AND ${s.openShifts.date} BETWEEN ${period.start} AND ${period.end}) OR ${s.openShifts.id} IN (SELECT open_shift_id FROM open_shift_draft_changes WHERE owner_account_id=${ctx.account?.id ?? -1}))`)).orderBy(s.openShifts.date,s.openShifts.id).limit(2001),
+    db.select({ ...getTableColumns(s.openShiftDraftChanges), notes: notes ? s.openShiftDraftChanges.notes : sql<string>`''`, role: s.roles.name, departmentId: s.roles.departmentId }).from(s.openShiftDraftChanges).innerJoin(s.roles,eq(s.roles.id,s.openShiftDraftChanges.roleId)).where(and(allowed,ctx.activeActor(),eq(s.openShiftDraftChanges.ownerAccountId,ctx.account?.id ?? -1),ctx.roleFilter(s.roles.id))).orderBy(s.openShiftDraftChanges.id).limit(1001),
     db.select({id:sql<number>`${s.openShiftClaims.id}`.as('claim_record_id'),employee:sql<string>`${s.employees.name}`.as('request_employee_name'),requestedAt:s.openShiftClaims.requestedAt,role:sql<string>`${s.roles.name}`.as('request_role_name')}).from(s.openShiftClaims).innerJoin(s.openShifts,eq(s.openShifts.id,s.openShiftClaims.openShiftId)).innerJoin(s.roles,eq(s.roles.id,s.openShifts.roleId)).innerJoin(s.employees,eq(s.employees.id,s.openShiftClaims.employeeId)).where(and(allowed,ctx.permissions['schedule.manage']?sql`1=1`:sql`0=1`,eq(s.openShiftClaims.status,'pending'),ctx.roleFilter(s.openShifts.roleId),ctx.employeeFilter(s.employees.id),ctx.activeActor())).orderBy(sql`${s.openShiftClaims.requestedAt} DESC`,sql`${s.openShiftClaims.id} DESC`).limit(50),
   ] as const;
 }

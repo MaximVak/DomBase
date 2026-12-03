@@ -118,6 +118,26 @@ test("outside-shift reviews preserve original clocks and deduct actual meals", {
   const { accountantCells } = await loadServerModule("workforce/accountant-report.ts");
   const cells = accountantCells(await readExport()).find(row => row[0] === person.name);
   assert.deepEqual(cells.slice(3), [7.5, 0, 0, 0, 7.5]);
+  await t.test("MCP keeps recorded work distinct from reviewed paid work and logs only the operation", async () => {
+    const { handleMcp } = await loadServerModule("mcp/server.ts");
+    const key = newToken();
+    const url = new URL("/mcp", origin), now = Date.parse("2026-12-17T20:00:00Z");
+    const request = new Request(url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_timesheet_hours", arguments: { ...dates, employeeId: person.id } } }) });
+    const result = (await ok(await handleMcp(db, request, url, { key, secret, now }))).result;
+    const [hours] = result.structuredContent.employees;
+    assert.equal(hours.recordedWorkedSeconds, 458 * 60);
+    assert.equal(hours.reviewedPaidWorkSeconds, (await exportHours()) * 3600);
+    assert.equal(hours.paidLeaveSeconds, 0);
+    assert.equal(hours.needsReview, false);
+    const rows = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "mcp.request"));
+    assert.equal(rows.length, 1);
+    const [{ actorAccountId, employeeId, entityId, metadata, createdAt }] = rows;
+    assert.deepEqual({ actorAccountId, employeeId, entityId, metadata, createdAt }, {
+      actorAccountId: null, employeeId: null, entityId: "get_timesheet_hours", metadata: {}, createdAt: new Date(now).toISOString(),
+    });
+    assert.ok(!JSON.stringify(rows).includes(key));
+  });
   await t.test("Reports price reviewed pay while keeping recorded hours and attendance", async () => {
     const [overview, labor, hours, attendance] = await Promise.all(["overview", "labor", "hours", "attendance"].map(name => report(name)));
     assert.equal(overview.labor.estimatedCents, 18000);

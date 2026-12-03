@@ -6,7 +6,7 @@ import * as s from "../db/schema";
 import { plusDays } from "../team/rules";
 import type { WageRate } from "../team/rules";
 import { canonical } from "./contract";
-import type { Context, Database } from "./context";
+import type { ReadContext, Database } from "./context";
 import type { ClockEvent } from "./model";
 import { timeOutsideShift } from "./outside-shift";
 import type { ReviewedPay } from "./outside-shift";
@@ -35,7 +35,7 @@ export function outsideShiftDecisionQuery(db: Database, candidates: Iterable<Rev
         WHERE newer.target_key = ${review.targetKey} AND newer.clock_version = ${review.clockVersion} AND newer.id > ${review.id})`);
 }
 
-export async function readReviewedPay(db: Database, ctx: Context, options: {
+export async function readReviewedPay(db: Database, ctx: ReadContext, options: {
   events: ClockEvent[]; timeZone: string; period: WorkspacePeriod; policy: ReviewedPayPolicy; secret: string; revision: number;
 }): Promise<ReviewedPay> {
   const { policy, period } = options;
@@ -81,7 +81,7 @@ export async function readReviewedPay(db: Database, ctx: Context, options: {
   return result;
 }
 
-export async function readPayrollWageRates(db: Database, ctx: Context, end: string) {
+export async function readPayrollWageRates(db: Database, ctx: ReadContext, end: string) {
   const rows = await db.select({ id: s.wageRates.id, employeeId: s.wageRates.employeeId, roleId: s.wageRates.roleId,
     role: s.roles.name, basis: s.wageRates.basis, effectiveDate: s.wageRates.effectiveDate, amountCents: s.wageRates.amountCents,
     overtimeExempt: s.wageRates.overtimeExempt })

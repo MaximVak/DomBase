@@ -1,10 +1,11 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import * as s from "../db/schema";
 import { AuthError } from "../auth/http";
 import type { Context, Database } from "./context";
 import * as v from "./validation";
 import { workspaceSnapshot } from "./snapshot";
 import { printPeriod, schedulePrintDocument } from "../app/schedule-print-model";
+import { publishedShift } from "./published-shifts";
 
 export async function readSchedulePrint(db: Database, ctx: Context, url: URL, fieldKey: string, now: number) {
   ctx.requirePermission("schedule.read");
@@ -21,7 +22,7 @@ export async function readSchedulePrint(db: Database, ctx: Context, url: URL, fi
   const [settings] = await db.select({ weekStart: s.locationSettings.workWeekStart }).from(s.locationSettings).where(ctx.activeActor()).limit(1);
   if (!settings) throw new AuthError(401, "Sign in to print your schedule.");
   const period = printPeriod(date, view, settings.weekStart), data = await workspaceSnapshot(db, ctx, fieldKey, period);
-  const published = await db.select({ id: s.shifts.id }).from(s.shifts).where(and(ctx.activeActor(), ctx.employeeFilter(s.shifts.employeeId), ctx.roleFilter(s.shifts.roleId), isNull(s.shifts.archivedAt), sql`${s.shifts.publicationId} IS NOT NULL AND ${s.shifts.date} BETWEEN ${period.start} AND ${period.end}`));
+  const published = await db.select({ id: s.shifts.id }).from(s.shifts).where(and(ctx.activeActor(), ctx.employeeFilter(s.shifts.employeeId), ctx.roleFilter(s.shifts.roleId), publishedShift, sql`${s.shifts.date} BETWEEN ${period.start} AND ${period.end}`));
   const publishedIds = new Set(published.map(row => row.id));
   if (ids?.some(id => !data.state.employees.some(person => person.id === id))) throw new AuthError(404, "A selected team member is outside your access.");
   const people = data.state.employees.filter(person => ids ? ids.includes(person.id) : person.active || data.state.shifts.some(row => row.employeeId === person.id))

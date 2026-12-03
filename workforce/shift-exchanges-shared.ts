@@ -4,7 +4,7 @@ import * as s from '../db/schema';
 import { AuthError } from '../auth/http';
 import { rateKey } from '../auth/crypto';
 import { canonical,newRecordId } from './contract';
-import type { Context,Database } from './context';
+import type { Database,ReadContext } from './context';
 import type { WorkspaceTransaction } from './transaction';
 import { selectNoticeRecipients,writePublicationNotices } from './publication-notices';
 import { occupiedScheduleIntervals,openShiftIsFuture } from '../app/open-shifts-model';
@@ -49,7 +49,7 @@ export async function requireExchangePair(db:Database,request:StoredExchange,sou
  const excluded=[source.id,...offered?[offered.id]:[]];
  if(await exchangeOverlap(db,recipientId,source,excluded,guard)||(offered&&await exchangeOverlap(db,request.requesterId,offered,excluded,guard)))throw new AuthError(409,'This would overlap published work or a day off.');
 }
-export function exchangeManagerScope(ctx:Context){
+export function exchangeManagerScope(ctx:ReadContext){
  const source=sql`(SELECT role_id FROM shifts WHERE id=${s.shiftExchangeRequests.sourceShiftId})`,offered=sql`(SELECT role_id FROM shifts WHERE id=${s.shiftExchangeRequests.offeredShiftId})`;
  return and(ctx.activeActor(),ctx.employeeFilter(s.shiftExchangeRequests.requesterId),sql`(${s.shiftExchangeRequests.selectedEmployeeId} IS NULL OR ${ctx.employeeFilter(s.shiftExchangeRequests.selectedEmployeeId)})`,ctx.roleFilter(sql`json_extract(${s.shiftExchangeRequests.sourceSnapshot},'$.roleId')`),ctx.roleFilter(source),sql`(${s.shiftExchangeRequests.offeredShiftId} IS NULL OR (${ctx.roleFilter(offered)} AND ${ctx.roleFilter(sql`json_extract(${s.shiftExchangeRequests.offeredSnapshot},'$.roleId')`)}))`)!;
 }

@@ -34,6 +34,10 @@ export async function readAuthBody(request: Request, maxBytes = 8192): Promise<R
   if (request.headers.get("origin") !== url.origin) throw new AuthError(403, "Request origin is not allowed.");
   const fetchSite = request.headers.get("sec-fetch-site");
   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") throw new AuthError(403, "Request origin is not allowed.");
+  return readJsonBody(request, maxBytes);
+}
+
+export async function readJsonBody(request: Request, maxBytes: number): Promise<Record<string, unknown>> {
   if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) throw new AuthError(415, "Send a JSON request.");
   const reader = request.body?.getReader();
   if (!reader) throw new AuthError(400, "Invalid request.");

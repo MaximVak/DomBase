@@ -4,11 +4,11 @@ import { AuthError } from '../auth/http';
 import { rateKey,tokenIsValid } from '../auth/crypto';
 import { canonical } from './contract';
 import * as v from './validation';
-import type { Context,Database } from './context';
+import type { Context,Database,ReadContext } from './context';
 import { WorkspaceTransaction } from './transaction';
 import { readScheduleConflicts } from './conflicts';
 import { exchangeEligible,exchangeManagerScope,exchangeRevision,sameExchangeRevision,exchangeRequestPage,loadExchangeShift,requireExchangePair,shiftFingerprint,notifyExchange,exchangeInvalidations,writeExchangeInvalidations,exchangeShiftUnchanged,exchangeNoConflict } from './shift-exchanges-shared';
-export function exchangeHeaderQuery(db:Database,ctx:Context){
+export function exchangeHeaderQuery(db:Database,ctx:ReadContext){
  const allowed=ctx.permissions['schedule.read']&&ctx.permissions['schedule.manage'];
  return db.select({id:s.shiftExchangeRequests.id,requester:sql<string>`${s.employees.name}`.as('exchange_requester_name'),kind:s.shiftExchangeRequests.kind,at:s.shiftExchangeRequests.acceptedAt}).from(s.shiftExchangeRequests).innerJoin(s.employees,eq(s.employees.id,s.shiftExchangeRequests.requesterId)).where(and(allowed?sql`1=1`:sql`0=1`,exchangeManagerScope(ctx),eq(s.shiftExchangeRequests.status,'accepted'))).orderBy(sql`${s.shiftExchangeRequests.acceptedAt} DESC`,sql`${s.shiftExchangeRequests.id} DESC`).limit(50);
 }

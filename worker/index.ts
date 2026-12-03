@@ -19,10 +19,12 @@ import { dispatchEmployeeNotices, runEmployeeReminderDelivery, smsAvailable } fr
 import type { EmployeeNoticeEnv } from "../workforce/employee-notice-delivery";
 import { runManagerEmailDelivery } from "../workforce/manager-email";
 import type { ManagerEmailEnv } from "../workforce/manager-email";
+import { handleMcp } from "../mcp/server";
 
 interface Env extends Omit<BackupScheduleEnv, "AUTH_PRIVATE_FIELD_KEY">, EmployeeNoticeEnv, ManagerEmailEnv, AnnouncementEmailEnv {
   ASSETS: Fetcher;
   DB: D1Database;
+  DOMBASE_MCP_KEY?: string;
   FILES?: DocumentBucket;
   IMAGES: {
     input(stream: ReadableStream): {
@@ -69,6 +71,8 @@ const worker = {
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/mcp") return handleMcp(drizzle(env.DB, { schema }), request, url,
+      { key: env.DOMBASE_MCP_KEY, secret: env.AUTH_RATE_LIMIT_SECRET });
     const reportsPage = url.pathname === "/reports" || url.pathname.startsWith("/reports/");
 
     if (reportsPage || ["/", "/login", "/setup", "/access", "/kiosk-admin", "/me", "/me/schedule", "/me/availability", "/team", "/team/reports", "/community", "/messages", "/messages/channels", "/invite", "/backups"].includes(url.pathname)) {

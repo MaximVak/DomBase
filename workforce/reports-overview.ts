@@ -5,7 +5,7 @@ import { normalizeScheduleEnforcement } from "../app/schedule-enforcement";
 import { AuthError } from "../auth/http";
 import * as s from "../db/schema";
 import { workplaceDate } from "../kiosk/break-actions";
-import type { Context, Database } from "./context";
+import type { Database, ReadContext } from "./context";
 import { offsetDate, requestPeriod, weekStart } from "./period";
 import type { WorkspacePeriod } from "./period";
 import { attendanceRows, attendanceTotals } from "./reports-attendance";
@@ -65,8 +65,8 @@ const seconds = (hours: number | null) => Math.round((hours ?? 0) * 3600);
 
 type ReportOptions = { fieldKey: string; secret: string; now: number };
 
-async function readReportSource(db: Database, ctx: Context, url: URL, { fieldKey, secret, now }: ReportOptions,
-  { attendanceLinks = false, reviewedWages = false } = {}) {
+async function readReportSource(db: Database, ctx: ReadContext, url: URL, { fieldKey, secret, now }: ReportOptions,
+  { attendanceLinks = false, reviewedWages = false, reviewedHours = false } = {}) {
   ctx.requirePermission("reports.read");
   const [site] = await db.select({ location: s.business.locationName, city: s.business.city, zone: s.business.timeZone, settings: s.locationSettings })
     .from(s.business).leftJoin(s.locationSettings, eq(s.locationSettings.businessId, s.business.id))
@@ -84,7 +84,7 @@ async function readReportSource(db: Database, ctx: Context, url: URL, { fieldKey
   }
   const dataPeriod = { start: weekStart(period.start, settings.workWeekStart), end: offsetDate(weekStart(period.end, settings.workWeekStart), 6) };
   const canSchedule = ctx.permissions["schedule.read"], canTime = ctx.permissions["timesheets.read"];
-  const payroll = reviewedWages && ctx.allDepartments && ctx.permissions["wages.read"] ? { secret, now } : undefined;
+  const payroll = ctx.allDepartments && (reviewedHours || (reviewedWages && ctx.permissions["wages.read"])) ? { secret, now } : undefined;
   const view = canTime ? await workspaceSnapshot(db, ctx, fieldKey, dataPeriod, { attendanceLinks, payroll }) : null;
   if (view && (view.settings.workWeekStart !== settings.workWeekStart || view.basicInfo.timeZone !== site.zone)) {
     throw new AuthError(409, "Workweek settings changed. Apply the report dates again.");
@@ -103,7 +103,7 @@ async function readReportSource(db: Database, ctx: Context, url: URL, { fieldKey
   ));
   const state = view?.state;
   const employees = state?.employees ?? [...new Set(published.map(shift => shift.employeeId))]
-    .map(id => ({ id, name: "", role: "", wage: "", active: true }));
+    .map(id => ({ id, name: "", role: "", wage: "", active: true, terminated: false }));
   const scope = { period, location: view?.basicInfo.locationName ?? site.location, companyWide: ctx.allDepartments };
   return { scope, city: view?.basicInfo.city ?? site.city, canSchedule, canTime, published, employees, state, dataPeriod, priorDay,
     settings: reportSettings, zone: site.zone, pto: view?.permissions["time_off.read"] ? view.state.ptoRequests : view?.timesheetLeave ?? [],
@@ -112,13 +112,13 @@ async function readReportSource(db: Database, ctx: Context, url: URL, { fieldKey
 
 type ReportSource = Awaited<ReturnType<typeof readReportSource>>;
 
-function reportTime({ scope, employees, state, published, pto, dataPeriod, priorDay, settings, zone, reviewedPay }: ReportSource, now: number) {
+function reportTime({ scope, employees, state, published, pto, dataPeriod, priorDay, settings, zone, reviewedPay }: ReportSource, now: number, includePremiums = true) {
   const cards = buildTimeCards({ ...dataPeriod, start: priorDay, employees, events: state?.clockEvents ?? [], shifts: published,
     adjustments: state?.hoursAdjustments ?? [], pto, now, timeZone: zone, rounding: "actual", weekStart: settings.workWeekStart,
     mandatoryMealBreak: settings.mandatoryMealBreak, mealBreakAfterHours: settings.mealBreakAfterHours,
-    mealBreakMinutes: settings.mealBreakMinutes, overtimePolicy: settings, holidayPolicy: settings, reviewedPay,
+    mealBreakMinutes: settings.mealBreakMinutes, overtimePolicy: settings, holidayPolicy: includePremiums ? settings : undefined, reviewedPay,
     overtimeScope: { companyWide: scope.companyWide, dataPeriod },
-    breakPremiumPolicy: settings.breakPremiums ? { companyWide: scope.companyWide, dataPeriod,
+    breakPremiumPolicy: includePremiums && settings.breakPremiums ? { companyWide: scope.companyWide, dataPeriod,
       mealLimit: settings.mealPremiumLimit, restLimit: settings.restPremiumLimit } : undefined,
   });
   const auto = new Set(state?.clockEvents.filter(event => event.automatic && !event.assistedStatus).map(event => event.id));
@@ -127,7 +127,7 @@ function reportTime({ scope, employees, state, published, pto, dataPeriod, prior
   return { selected, unresolved };
 }
 
-async function reportAttendance(db: Database, ctx: Context, { scope, employees, published, state, settings, zone }: ReportSource, now: number) {
+async function reportAttendance(db: Database, ctx: ReadContext, { scope, employees, published, state, settings, zone }: ReportSource, now: number) {
   const { period } = scope;
   const approvedLeave = await db.select({ employeeId: s.ptoRequests.employeeId, startDate: s.ptoRequests.startDate,
     endDate: s.ptoRequests.endDate, startTime: s.ptoRequests.startTime, endTime: s.ptoRequests.endTime,
@@ -137,14 +137,14 @@ async function reportAttendance(db: Database, ctx: Context, { scope, employees, 
   return { shifts, totals: attendanceTotals(shifts) };
 }
 
-async function assertReportCurrent(db: Database, ctx: Context, revision?: number) {
+async function assertReportCurrent(db: Database, ctx: ReadContext, revision?: number) {
   const [current] = await db.select({ revision: s.workforceState.revision }).from(s.workforceState)
     .where(and(eq(s.workforceState.id, 1), ctx.activeActor())).limit(1);
   if (!current) throw new AuthError(401, "Sign in to view Reports.");
   if (revision !== undefined && current.revision !== revision) throw new AuthError(409, "Report data changed. Apply the report dates again.");
 }
 
-export async function readReportsOverview(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsOverview> {
+export async function readReportsOverview(db: Database, ctx: ReadContext, url: URL, options: ReportOptions): Promise<ReportsOverview> {
   const source = await readReportSource(db, ctx, url, options, { attendanceLinks: true, reviewedWages: true });
   const { now } = options;
   const { scope, canSchedule, canTime, published, settings, revision } = source;
@@ -169,7 +169,7 @@ export async function readReportsOverview(db: Database, ctx: Context, url: URL, 
   return result;
 }
 
-export async function readReportsHours(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsHours> {
+export async function readReportsHours(db: Database, ctx: ReadContext, url: URL, options: ReportOptions): Promise<ReportsHours> {
   ctx.requirePermission("schedule.read");
   ctx.requirePermission("timesheets.read");
   const source = await readReportSource(db, ctx, url, options);
@@ -209,7 +209,7 @@ export async function readReportsHours(db: Database, ctx: Context, url: URL, opt
   return { ...scope, canViewLabor: ctx.permissions["wages.read"], totals: summarize(selected), days, team };
 }
 
-export async function readReportsAttendance(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsAttendance> {
+export async function readReportsAttendance(db: Database, ctx: ReadContext, url: URL, options: ReportOptions): Promise<ReportsAttendance> {
   ctx.requirePermission("schedule.read");
   ctx.requirePermission("timesheets.read");
   const source = await readReportSource(db, ctx, url, options, { attendanceLinks: true });
@@ -218,7 +218,7 @@ export async function readReportsAttendance(db: Database, ctx: Context, url: URL
   return { ...source.scope, canViewLabor: ctx.permissions["wages.read"], zone: source.zone, lateMinutes: source.settings.lateMinutes, ...attendance };
 }
 
-export async function readReportsLabor(db: Database, ctx: Context, url: URL, options: ReportOptions): Promise<ReportsLabor> {
+export async function readReportsLabor(db: Database, ctx: ReadContext, url: URL, options: ReportOptions): Promise<ReportsLabor> {
   ctx.requirePermission("timesheets.read");
   ctx.requirePermission("wages.read");
   const source = await readReportSource(db, ctx, url, options, { reviewedWages: true });
@@ -236,4 +236,25 @@ export async function readReportsLabor(db: Database, ctx: Context, url: URL, opt
   const costs = laborBreakdown(laborEntries(selected, unresolved, workWeekStart, holidayPayEnabled), roleDepartments, holidayPayEnabled);
   await assertReportCurrent(db, ctx, revision);
   return { ...report, ...costs };
+}
+
+// Hours only, using the same recorded events and outside-shift decisions as
+// Timesheets. No wage reads, pay amounts, or free-form card notes are needed.
+export async function readTimesheetWorkTotals(db: Database, ctx: ReadContext, url: URL, options: ReportOptions) {
+  ctx.requirePermission("timesheets.read");
+  const source = await readReportSource(db, ctx, url, options, { reviewedHours: true });
+  const { selected, unresolved } = reportTime(source, options.now, false);
+  const byEmployee = Map.groupBy(selected, card => card.employeeId);
+  const employees = source.employees.flatMap(employee => {
+    const cards = byEmployee.get(employee.id) ?? [];
+    const hasActivity = cards.some(card => card.start || card.adjustment || card.metrics.pto);
+    if ((!employee.active || employee.terminated) && !hasActivity) return [];
+    const verified = cards.filter(card => !unresolved.has(card));
+    const { actual, paid, pto } = totalMetrics(verified);
+    return [{ employeeId: employee.id, name: employee.name, recordedWorkedSeconds: seconds(actual),
+      reviewedPaidWorkSeconds: Math.max(0, seconds((paid ?? 0) - (pto ?? 0))),
+      paidLeaveSeconds: seconds(totalMetrics(cards).pto), needsReview: cards.some(card => unresolved.has(card)) }];
+  }).sort((a, b) => a.employeeId - b.employeeId);
+  await assertReportCurrent(db, ctx, source.revision);
+  return { period: source.scope.period, timeZone: source.zone, employees };
 }

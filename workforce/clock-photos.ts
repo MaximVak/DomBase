@@ -5,9 +5,9 @@ import * as s from "../db/schema";
 import type { DocumentBucket } from "../documents/types";
 import { downloadHeaders } from "../documents/validation";
 import { currentRawPunch } from "./clock-projection";
-import type { Context, Database } from "./context";
+import type { Context, Database, ReadContext } from "./context";
 
-export function clockRoleScope(ctx: Context, role: SQLWrapper) {
+export function clockRoleScope(ctx: Pick<ReadContext, "allDepartments" | "roleFilter">, role: SQLWrapper) {
   return ctx.allDepartments ? sql`1 = 1` : sql`EXISTS (SELECT 1 FROM roles named_role WHERE named_role.name = ${role} AND ${ctx.roleFilter(sql`named_role.id`)})`;
 }
 

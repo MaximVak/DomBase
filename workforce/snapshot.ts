@@ -6,7 +6,7 @@ import * as s from "../db/schema";
 import { normalizeScheduleEnforcement } from "../app/schedule-enforcement";
 import { defaultInfo, emptyState } from "./contract";
 import type { WorkspaceData } from "./contract";
-import type { Context, Database } from "./context";
+import type { ReadContext, Database } from "./context";
 import { decryptSsn } from "./private";
 import { timeCardNotes } from "./timecard-notes";
 import { currentRawPunch, projectClockEvents, timestamp } from "./clock-projection";
@@ -16,9 +16,10 @@ import { buildTimeCards, weekStartFor } from "../app/timesheets-model";
 const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 import { workspacePeriod, offsetDate } from "./period";
 import type { WorkspacePeriod } from "./period";
-export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: string, period: WorkspacePeriod = workspacePeriod(),
+export async function workspaceSnapshot(db: Database, ctx: ReadContext, fieldKey: string, period: WorkspacePeriod = workspacePeriod(),
   { attendanceLinks = false, payroll }: { attendanceLinks?: boolean; payroll?: { secret: string; now: number; dashboard?: boolean } } = {}): Promise<WorkspaceData> {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const ownAccount = ctx.account?.id ?? -1, ownEmployee = ctx.account?.employeeId ?? -1;
   period = workspacePeriod(period);
   const dates = (column: SQLWrapper) => sql`${column} >= ${period.start} AND ${column} <= ${period.end}`;
   // Include whole overnight cards at either edge, including their immutable events
@@ -27,7 +28,7 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
   const cardDates = (column: SQLWrapper) => sql`${column} >= ${paddedStart} AND ${column} <= ${paddedEnd}`;
   const shiftIds = sql`${s.shifts.id} IN (
     SELECT id FROM shifts WHERE date >= ${period.start} AND date <= ${period.end}
-    UNION SELECT dc.shift_id FROM schedule_draft_changes dc JOIN schedule_drafts sd ON sd.id = dc.draft_id WHERE sd.owner_account_id = ${ctx.account.id})`;
+    UNION SELECT dc.shift_id FROM schedule_draft_changes dc JOIN schedule_drafts sd ON sd.id = dc.draft_id WHERE sd.owner_account_id = ${ownAccount})`;
   // Drive range reads through the existing (employee_id, occurred_at) index.
   // Carry at most one prior work event and break state per employee when a
   // session crosses the window; never download its entire historical stream.
@@ -42,11 +43,11 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
       AND NOT EXISTS (SELECT 1 FROM time_card_edits ed, json_each(ed.before, '$.eventIds') removed WHERE ed.employee_id = e.id AND removed.value = w.id))`;
   const p = ctx.permissions; const hasTeam = p["team.read"] || p["schedule.read"] || p["timesheets.read"] || p["time_off.read"] || p["availability.read"];
   const employeeScope = (column: SQLWrapper) => ctx.employeeFilter(column);
-  const canEmployee = (column: SQLWrapper) => or(employeeScope(column), sql`${column} = ${ctx.account.employeeId ?? -1}`)!;
+  const canEmployee = (column: SQLWrapper) => or(employeeScope(column), sql`${column} = ${ownEmployee}`)!;
   const deptScope = (column: SQLWrapper) => ctx.allDepartments ? sql`1 = 1` : inArray(column, ctx.departmentIds.length ? ctx.departmentIds : [-1]);
   const allowed = (flag: boolean) => sql`${flag ? 1 : 0} = 1`;
   const member = sql`EXISTS (SELECT 1 FROM conversation_members cm JOIN employees ce ON ce.id = cm.employee_id
-    WHERE cm.conversation_id = ${s.conversations.id} AND cm.employee_id = ${ctx.account.employeeId ?? -1}
+    WHERE cm.conversation_id = ${s.conversations.id} AND cm.employee_id = ${ownEmployee}
     AND cm.left_at IS NULL AND ce.active = 1 AND ce.terminated = 0)`;
   // The workspace popover edits the older employee-only representation.
   const legacyConversation = and(member, isNull(s.conversations.archivedAt), isNotNull(s.conversations.creatorEmployeeId), allowed(p["messages.read"]));
@@ -56,7 +57,6 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
     SELECT c.shift_id FROM json_each(${s.timeCardEdits.before}, '$.eventIds') source JOIN clock_events c ON c.id=source.value
     WHERE c.event_type='in' AND c.employee_id=${s.timeCardEdits.employeeId} AND ${clockRoleScope(ctx, sql`c.role_name`)} LIMIT 1
   ) END`.as("attendance_shift_id") : undefined;
-  const ownEmployee = ctx.account.employeeId ?? -1;
   const privateScope = (column: SQLWrapper) => and(canEmployee(column), or(allowed(p["team.read"] && p["team.private.read"]), sql`${column} = ${ownEmployee}`));
   // Unique SQL names keep D1's positional result mapping intact when several
   // hidden fields are projected as NULL or an empty string.
@@ -83,9 +83,9 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
     db.select({ employeeId: s.onboardingDocumentLabels.employeeId, documentName: s.onboardingDocumentLabels.documentName, fileName: s.onboardingDocumentLabels.fileName, fileId: s.onboardingDocumentFiles.fileId }).from(s.onboardingDocumentLabels).leftJoin(s.onboardingDocumentFiles, and(eq(s.onboardingDocumentFiles.employeeId, s.onboardingDocumentLabels.employeeId), eq(s.onboardingDocumentFiles.documentName, s.onboardingDocumentLabels.documentName))).where(and(allowed(p["team.read"] && p["documents.read"] && p["team.private.read"]), employeeScope(s.onboardingDocumentLabels.employeeId))),
     db.select().from(s.shifts).where(and(allowed(p["schedule.read"]), isNull(s.shifts.archivedAt), shiftIds, employeeScope(s.shifts.employeeId), ctx.roleFilter(s.shifts.roleId))).orderBy(s.shifts.date, s.shifts.id),
     db.select().from(s.schedulePublications).orderBy(desc(s.schedulePublications.id)).limit(1),
-    db.select().from(s.scheduleDrafts).where(and(allowed(p["schedule.manage"]), eq(s.scheduleDrafts.ownerAccountId, ctx.account.id))).limit(1),
-    db.select().from(s.scheduleDraftChanges).where(sql`${allowed(p["schedule.manage"])} AND EXISTS (SELECT 1 FROM schedule_drafts sd WHERE sd.id = ${s.scheduleDraftChanges.draftId} AND sd.owner_account_id = ${ctx.account.id}) AND ${ctx.roleFilter(s.scheduleDraftChanges.roleId)}`),
-    db.select().from(s.scheduleDraftEmployees).where(sql`EXISTS (SELECT 1 FROM schedule_drafts sd WHERE sd.id = ${s.scheduleDraftEmployees.draftId} AND sd.owner_account_id = ${ctx.account.id}) AND ${employeeScope(s.scheduleDraftEmployees.employeeId)}`),
+    db.select().from(s.scheduleDrafts).where(and(allowed(p["schedule.manage"]), eq(s.scheduleDrafts.ownerAccountId, ownAccount))).limit(1),
+    db.select().from(s.scheduleDraftChanges).where(sql`${allowed(p["schedule.manage"])} AND EXISTS (SELECT 1 FROM schedule_drafts sd WHERE sd.id = ${s.scheduleDraftChanges.draftId} AND sd.owner_account_id = ${ownAccount}) AND ${ctx.roleFilter(s.scheduleDraftChanges.roleId)}`),
+    db.select().from(s.scheduleDraftEmployees).where(sql`EXISTS (SELECT 1 FROM schedule_drafts sd WHERE sd.id = ${s.scheduleDraftEmployees.draftId} AND sd.owner_account_id = ${ownAccount}) AND ${employeeScope(s.scheduleDraftEmployees.employeeId)}`),
     db.select().from(s.scheduleEvents).where(and(allowed(p["schedule.read"]), dates(s.scheduleEvents.date))).orderBy(s.scheduleEvents.date),
     db.select({ event: s.clockEvents, assistance: s.assistedClockReports, photoEventId: sql<number | null>`${s.clockInPhotos.eventId}`.as("photo_event_id") }).from(s.clockEvents)
       .leftJoin(s.assistedClockReports, eq(s.assistedClockReports.eventId, s.clockEvents.id))
@@ -110,7 +110,7 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
     db.select().from(s.messages).where(inArray(s.messages.conversationId, memberConversation)).orderBy(s.messages.sentAt, s.messages.id),
     db.select().from(s.messageReads).where(inArray(s.messageReads.conversationId, memberConversation)),
     db.select().from(s.notifications).where(eq(s.notifications.employeeId, ownEmployee)).orderBy(s.notifications.occurredAt),
-    db.select().from(s.notificationReceipts).where(eq(s.notificationReceipts.accountId, ctx.account.id)),
+    db.select().from(s.notificationReceipts).where(eq(s.notificationReceipts.accountId, ownAccount)),
     db.select().from(s.employeePhotos).where(canEmployee(s.employeePhotos.employeeId)),
     db.select().from(s.teamSettings).limit(1),
     ...openScheduleQueries(db, ctx, period),
@@ -158,7 +158,7 @@ export async function workspaceSnapshot(db: Database, ctx: Context, fieldKey: st
   state.departments = departments.map(dept => ({ id: dept.id, name: dept.name, roles: roles.filter(role => role.departmentId === dept.id).map(role => role.name), managerIds: managers.filter(row => row.departmentId === dept.id).flatMap(row => { const account = accounts.find(a => a.id === row.accountId); return account?.level === "manager" && account.employeeId ? [account.employeeId] : []; }) }));
   state.shifts = shifts.map(row => ({ id: row.id, employeeId: row.employeeId, date: row.date, start: row.startTime, end: row.endTime, shiftType: row.shiftType, color: row.color, role: row.roleName || roles.find(role => role.id === row.roleId)?.name || "", station: row.station, ...(p["schedule.notes.read"] ? { notes: row.notes } : {}) }));
   state.scheduleHasBeenPublished = publications.length > 0;
-  const draftKey = ctx.account.employeeId ?? -ctx.account.id;
+  const draftKey = ctx.account?.employeeId ?? (ctx.account ? -ctx.account.id : -1);
   if (drafts[0]) state.scheduleDraftsByManager[draftKey] = {
     upsertedShifts: draftChanges.filter(row => row.operation === "upsert").map(row => ({ id: row.shiftId ?? Number(row.clientKey), employeeId: row.employeeId!, date: row.date!, start: row.startTime!, end: row.endTime!, shiftType: row.shiftType, color: row.color, role: row.roleName!, station: row.station ?? "Floor", ...(p["schedule.notes.read"] ? { notes: row.notes ?? "" } : {}) })),
     deletedShiftIds: draftChanges.filter(row => row.operation === "delete").map(row => row.shiftId!), affectedEmployeeIds: draftEmployees.map(row => row.employeeId),
